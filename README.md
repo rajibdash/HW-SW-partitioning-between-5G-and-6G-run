@@ -18,3 +18,6 @@ What is **architectural trade-off** here, 6G Hardware vs. Legacy 5G Hardware?
 
 * In a baseband view, software–hardware co-design is the concurrent engineering and optimal partitioning of DSP and protocol tasks between _dedicated hardware logic_ and _programmable software processors_. Here, aiming for a) 5G + 6G will run on same high capacity and computational hardware but partitioning b) they have separate hardware to run RAN SW.
 
+* System-level memory partitioning exploration during Place and Route (PnR) in Radio Access Network (RAN) multicore architectures involves
+  systematically modeling and optimizing how SRAMs, caches, and scratchpads are physically sliced, banked, and placed to meet strict TTI
+  (Transmission Time Interval) deterministic latency and high-bandwidth throughput targets.
