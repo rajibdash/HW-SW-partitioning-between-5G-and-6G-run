@@ -46,6 +46,23 @@ def cell_options():
             yield o
 
 
+def wide_options():
+    """Combinations for mrss_sim.py with a 6G carrier of 200 MHz."""
+    for o in combine(mhz6=(200,), policy=("P1", "P2", "P3"), tdd=("", "DDDSU", "DDDDDDDSUU"),
+                     ul_power=(0.0, 23.0), beams=(1, 2), nb_load=(0.0, 0.5), control=CONTROL):
+        if o["tdd"] or not o["ul_power"]:
+            yield o
+
+
+def wide_carrier_options():
+    """Combinations for multi_carrier.py with a mid-band of 200 MHz for 6G."""
+    for o in combine(mhz6=(200,), ca=("", "overflow", "fast"),
+                     tdd=({}, {"tdd_mid": "DDDDDDDSUU", "tdd_new": "DDDSU"}), ul_power=(0.0, 23.0),
+                     beams=(1, 2), nb_load=(0.0, 0.5), control=CONTROL, pool=({}, {"pinned": 4})):
+        if "tdd_mid" in o or not o["ul_power"]:
+            yield o
+
+
 def carrier_options():
     """Combinations for multi_carrier.py."""
     for o in combine(carriers=("mid", "new", "mid,new", "mid,new,lte"),
@@ -101,7 +118,9 @@ def run_cell(options):
     wrong += [f"late_{n}" for n in FLOWS if result[f"late_{n}"]]
     for now in trace:
         pools = 2 if cfg.policy == "P3" else 1
-        if sum(now["rb"]) > mrss_sim.CARRIER_RB or min(now["rb"]) < 4:
+        width = mrss_sim.CARRIER_RB + mrss_sim.own_blocks(cfg.mhz6)
+        if (sum(now["rb"]) > width or min(now["rb"]) < 4
+                or now["rb"][0] > mrss_sim.CARRIER_RB):
             wrong.append("blocks")
         if sum(now["cores"]) > cfg.cores * pools or sum(now["banks"]) > cfg.banks * pools:
             wrong.append("hardware")
@@ -170,6 +189,14 @@ class CombinationTest(unittest.TestCase):
     def test_carrier_aggregation(self):
         """CA rule, feedback, TDD, uplink power, beams, neighbors, control regions and pools."""
         self.check(run_carriers, aggregation_options(), 432)
+
+    def test_wide_cell(self):
+        """200 MHz for 6G: policy, TDD, uplink power, beams, neighbors and control regions."""
+        self.check(run_cell, wide_options(), 180)
+
+    def test_wide_carriers(self):
+        """200 MHz for 6G: CA, TDD, uplink power, beams, neighbors, control regions, pools."""
+        self.check(run_carriers, wide_carrier_options(), 216)
 
     def test_guests(self):
         """AI rule, sensing, TDD, slack, AI limit, control regions, CA and pool rules."""

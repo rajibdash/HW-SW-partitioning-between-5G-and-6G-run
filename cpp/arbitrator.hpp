@@ -50,6 +50,7 @@ struct Config {
 // Size and cost of one slot. With TDD, slots differ from each other.
 struct Slot {
     int carrier = 273;        // width in full-slot blocks
+    int only6 = 0;            // part of it that 5G cannot use, because the 6G carrier is wider
     double core = 1;          // cost factors of the direction, for DSP cores and CM banks
     double bank = 1;
     double shared_core = 1;   // cost of a data block that several devices share with beams,

@@ -5,7 +5,8 @@ mrss_sim.py follows one carrier and counts whole cores per slot. This module add
 question of time: a 125 us slot and a 500 us slot need the same cores at different moments.
 It follows every piece of DSP work in microseconds and reuses the arbitrator, the queues,
 HARQ and the TDD rules from mrss_sim.py. Each carrier can have its own TDD pattern.
-Needs only standard Python (3.11 or later). See README.md, sections 11.4 to 11.9 and 11.12.
+Needs only standard Python (3.11 or later). See README.md, sections 11.4 to 11.9, 11.12
+and 11.14.
 
   python3 sim/multi_carrier.py                               # mid-band and new 6G band
   python3 sim/multi_carrier.py --cores 40 --piece_us 16      # change settings
@@ -13,6 +14,7 @@ Needs only standard Python (3.11 or later). See README.md, sections 11.4 to 11.9
   python3 sim/multi_carrier.py --split 11+37                 # a separate pool per carrier
   python3 sim/multi_carrier.py --tdd_mid DDDSU --tdd_new DDDSU   # downlink and uplink
   python3 sim/multi_carrier.py --ca fast --mid5 0.7 --mid6 0.5 --new 0.5   # carrier aggregation
+  python3 sim/multi_carrier.py --mhz6 200 --mid5 0.6 --mid6 0.9     # 6G on 200 MHz mid-band
   python3 sim/multi_carrier.py --experiment all              # all experiments
 
 Author: Rajib Dash
@@ -31,7 +33,7 @@ from types import SimpleNamespace
 
 from mrss_sim import (CARRIER_RB, CORES_PER_RB, FEEDBACK_DELAY, INFO_BITS_PER_RB, WINDOW_US,
                       Config, Flow, arbitrate, arbitrate_beams, device_flows,
-                      frame, percentile)
+                      frame, own_blocks, percentile)
 from mrss_sim import _largest as largest
 from models.beams import sharing_levels
 from models.control import Control, used_symbols
@@ -119,6 +121,7 @@ class Site:
     ca: str = ""               # Carrier Aggregation of 6G: overflow or fast, empty for none
     ca_reach: float = 1.0      # part of the mid-band 6G traffic that can use the new band too
     ca_feedback: str = "new"   # carrier of the HARQ feedback for moved data: new or mid
+    mhz6: float = 100          # width of the 6G carrier on the mid-band. 5G shares 100 MHz of it
     dir_switch: int = 0        # 1: a core also loses switch_us between downlink and uplink
     burst: float = 40          # mean size of one arrival, in resource blocks
     bler: float = 0.1          # error rate of the first transmission
@@ -156,8 +159,10 @@ class Frame:
         self.regions = tuple(n if rat and name != "lte" else 0
                              for n, rat in zip((site.ctrl5, site.ctrl6), self.radio.rats))
         cfg, rb = Config(tdd=self.tdd, ul_prep=site.ul_prep, dl_cost=site.dl_cost), self.radio.rb
+        self.only6 = own_blocks(site.mhz6) if name == "mid" else 0   # blocks without 5G
         self.empty, self.plan = frame(cfg, rb)             # slots without control regions
-        self.slots, _ = frame(cfg, rb, used_symbols(self.regions, site.ctrl_overlap))
+        self.slots, _ = frame(cfg, rb, used_symbols(self.regions, site.ctrl_overlap), self.only6,
+                              self.regions[1])
         self.length_us = len(self.slots) * self.radio.slot_us
 
     def kind(self, slot):
@@ -467,10 +472,13 @@ class Cell:
         if name != "lte":
             self.flows = device_flows(self.flows, site, site.loads(name), uplink, tag,
                                       self.radio.freq_ghz, self.radio.ports)
+        for flow in self.flows:
+            flow.widest += self.frame.only6
         self.levels = sharing_levels(site.beams if name != "lte" else 1)
         self.shared = {}                       # slots with their sharing of blocks
         self.control = Control(slots, plan, self.radio.rb, self.frame.regions, site.ctrl_overlap,
-                               site.ctrl_cce) if any(self.frame.regions) else None
+                               site.ctrl_cce, self.frame.only6
+                               ) if any(self.frame.regions) else None
         self.messages = {}                     # slot -> control messages per RAT
         self.traffic = [random.Random(f"{site.seed}-{tag}traffic-{r}")
                         for r in ("5G", "6G", "5G-UL", "6G-UL")]
@@ -562,7 +570,8 @@ class Cell:
         room = min(room, waiting, source.queued)
         if self.site.ca == "overflow":
             others = max(0, home.flows[0].backlog() - home._granted(0))
-            room = min(room, waiting + others - home.radio.rb + sum(home.radio.fixed))
+            shared = max(0, home.radio.rb - sum(home.radio.fixed) - others)
+            room = min(room, waiting - home.frame.only6 - shared)
         scale = home.radio.slot_us // self.radio.slot_us
         kept = []
         while room > 0 and source.queue:
@@ -589,7 +598,8 @@ class Cell:
         carriers then gives way to 5G for CA_WAIT slots. If the new band has not taken it by
         then, it asks for its share like all other data.
         """
-        lack = sum(need) - (kind.carrier - sum(self.radio.fixed))
+        more = max(0, need[1] - kind.only6)                # 6G data for the shared blocks
+        lack = need[0] + more - (kind.carrier - kind.only6 - sum(self.radio.fixed))
         if lack <= 0:
             return 0
         young = 0
@@ -598,7 +608,7 @@ class Cell:
                 break
             young += burst[1] * isinstance(burst[0], Linked)
         # Weak devices have parts of blocks waiting, but the arbitrator splits whole blocks
-        return min(int(young), lack, need[1] - prio[1])
+        return min(int(young), lack, more, need[1] - prio[1])
 
     def _granted(self, r):
         """Downlink data blocks of a RAT in all slots that are decided but not sent yet."""
@@ -754,7 +764,7 @@ class Budget:
 
     def fit(self, rb, slot):
         """True if the split fits the carrier and the budget."""
-        return sum(rb) <= slot.carrier and self.work(rb, slot) <= self.pieces
+        return slot.holds(rb) and self.work(rb, slot) <= self.pieces
 
 
 def groups_of(site, names):
@@ -906,7 +916,7 @@ def summary(site, cells, pool, groups, before, time_us):
 # --- Experiments ---------------------------------------------------------------
 
 def experiments(base):
-    """Experiments of README sections 11.4 to 11.9 and 11.12.
+    """Experiments of README sections 11.4 to 11.9, 11.12 and 11.14.
 
     Returns {name: (title, columns that vary, runs)}.
     """
@@ -925,6 +935,8 @@ def experiments(base):
     busy_tdd = replace(busy, tdd_mid=tdd.tdd_mid, tdd_new=tdd.tdd_new, mid5_ul=0.3, mid6_ul=0.3,
                        new_ul=0.4)
     full = replace(base, carriers="mid,new,lte", sectors=3, time_ms=base.time_ms / 2)
+    # More traffic on the mid-band than 100 MHz can carry
+    wide = replace(base, mid5=0.6, mid6=0.9, piece_us=2.0, mhz6=200)
     return {
         "pool": ("Separate or shared pool for mid-band and the new band, one sector",
                  ("split", "total_cores"), pools((48, 44, 40, 38, 36, 32), "11+37", base)),
@@ -997,6 +1009,15 @@ def experiments(base):
                      [replace(busy, ca="fast", ca_reach=x) for x in (0.2, 0.4, 0.6, 0.8, 1.0)]),
         "ca-pool": ("Carrier Aggregation with a separate or shared pool", ("split", "total_cores"),
                     pools((48, 40, 36, 32, 28), "11+37", replace(busy, ca="fast", split=""))),
+        "wide-pool": ("Mid-band with 200 MHz for 6G, separate or shared pool",
+                      ("mhz6", "split", "total_cores", "switch_us"),
+                      [replace(wide, split="11+37", mhz6=100), replace(wide, split="20+37")]
+                      + [replace(wide, cores=c) for c in (44, 40, 36, 32)]
+                      + [replace(wide, cores=c, switch_us=2.0, headroom=0.0625)
+                         for c in (48, 44, 40)]),
+        "wide-ca": ("A wider carrier or Carrier Aggregation", ("new", "mhz6", "ca"),
+                    [replace(wide, new=n, mhz6=w, ca=rule, split=s) for n in (0.5, 0.8)
+                     for w, s in ((100, "11+37"), (200, "20+37")) for rule in ("", "fast")]),
         "ca-tdd": ("Carrier Aggregation with TDD, and feedback on the new band or mid-band",
                    ("ca", "ca_feedback"),
                    [replace(busy_tdd, ca=rule, ca_feedback=f) for rule, f in (

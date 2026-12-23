@@ -4,7 +4,7 @@
 [![Python 3.11 or later](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/cpp)
 [![Simulators need no packages](https://img.shields.io/badge/simulator_packages-none-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/sim)
-[![209 tests](https://img.shields.io/badge/tests-209-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
+[![221 tests](https://img.shields.io/badge/tests-221-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
 [![RATs: 5G and 6G](https://img.shields.io/badge/RAT-5G_%2B_6G-1d4ed8)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#12-hardware-partition-on-a-real-site)
 [![Read the PDF](https://img.shields.io/badge/docs-PDF-B91C1C)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf)
 [![Status: research](https://img.shields.io/badge/status-research-f59e0b)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#132-roadmap)
@@ -33,7 +33,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-calculations-and-simulators) |
-| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions, [section 11.11](#1111-neighbor-cells-with-their-own-arbitrator) for several cells, [section 11.12](#1112-carrier-aggregation) for Carrier Aggregation, [section 11.13](#1113-sensing-and-edge-ai) for sensing and edge AI |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions, [section 11.11](#1111-neighbor-cells-with-their-own-arbitrator) for several cells, [section 11.12](#1112-carrier-aggregation) for Carrier Aggregation, [section 11.13](#1113-sensing-and-edge-ai) for sensing and edge AI, [section 11.14](#1114-6g-carrier-of-200-mhz) for a 6G carrier of 200 MHz |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | See what comes next | [Section 13](#13-future-improvements) |
@@ -93,7 +93,8 @@ python3 -m unittest discover -s tests        # check that everything works
 | **FFT and decoding** | Fixed hardware | The FFT alone needs about 19 times the compute rate of the receiver stage |
 | **Channel estimation and equalization** | Software on DSP cores | 6G methods are not final and can still change |
 | **New 6G band** | Own radio and 37 cores per sector | A common pool saves about 5 of 48 cores, but only if a core changes its program in about 2 µs |
-| **Decision in every slot** | One arbitrator for blocks, cores and memory | A decision takes at most about 2 µs in C++, and 30 µs are available |
+| **Decision in every slot** | One arbitrator for blocks, cores and memory | A decision takes at most about 2.5 µs in C++, and 30 µs are available |
+| **6G carrier of 200 MHz** | 5G shares 100 MHz of it, and one pool of 20 cores per sector serves both | A 5G carrier below 7 GHz ends at 100 MHz. The wider carrier needs more cores, or its capacity stays unused |
 | **Carrier Aggregation for 6G** | Turn it on when the mid-band is full | 5G goes from overload to about 5 ms without extra cores, if the new band has room |
 | **Neighbor cells** | Each cell chooses its own split first | A common split helps only with similar traffic and good receivers |
 
@@ -116,6 +117,7 @@ python3 -m unittest discover -s tests        # check that everything works
 | Split of blocks, cores and memory, with TDD, uplink, beams, neighbor cells and control regions | **Simulated**, every table can be repeated | Measured values from real hardware |
 | Arbitrator | **Designed, simulated and timed in C++** | Test on a real-time baseband |
 | Carrier Aggregation of the two 6G carriers | **Calculated and simulated** in downlink | Uplink, and the final 6G rules |
+| 6G carrier of 200 MHz that 5G shares in part | **Simulated** | The final 6G rules, and radio units for this width |
 | Sensing and edge AI on the radio's cores | **Calculated and simulated** | Memory and bus delays, and measurements on an accelerator |
 | Hardware or software for each function | **Calculated** | Simulation inside a slot |
 | Rollout steps and vendor comparison | **Described** from public information | Trial on a real site |
@@ -275,8 +277,9 @@ These answers come from the calculations and the simulator in this repository. T
 | **RQ1**, beams | Two devices per block bring up to 60% more data, but need about four times the cores. | Section 11.7 | Real isolation between beams |
 | **RQ1**, neighbors | Let each cell choose its own border between 5G and 6G. A common border helps only if the cells have a similar traffic mix and receivers suppress their own RAT well. With different mixes, free cells were also the safer choice in uplink and with beams. | Sections 11.8 and 11.11 | Real suppression in receivers |
 | **RQ1**, aggregation | Let 6G devices use both carriers. This frees mid-band blocks for 5G without extra cores, but only if the new band has room and most 6G devices reach it. | Sections 7.6 and 11.12 | 6G rules, uplink |
+| **RQ1**, wider 6G carrier | A 6G carrier of 200 MHz can share its first 100 MHz with 5G. It needs up to 20 cores instead of 11, and a smaller guaranteed 6G share on the shared part. | Section 11.14 | Final 6G channel widths |
 | **RQ1**, control | Use the same control symbols for both RATs, unless there are many small packets. | Section 11.9 | Whether the 6G standard allows it |
-| **RQ1**, decision time | One arbitrator decision takes at most about 2 µs in C++, within its budget of 30 µs. | Section 11.10 | A real-time system, where nothing interrupts the decision |
+| **RQ1**, decision time | One arbitrator decision takes at most about 2.5 µs in C++, within its budget of 30 µs. | Section 11.10 | A real-time system, where nothing interrupts the decision |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
 | **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. In uplink, a block on the 7 GHz band is received 6 dB weaker than on mid-band, although it has four times the antenna ports. | Case 2 | The 6G numerology is not standardized |
 | **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. Two devices per block need about twice the memory. | Sections 7.4, 8 and 11.7 | Bus and memory contention inside a slot |
@@ -417,6 +420,7 @@ The approved 3GPP requirements study also gives targets that a 6G platform has t
 
 - **6G-A** extends the NR FR1 grid to 400 MHz with the same spectral utilization.
 - **6G-B** uses the 125 µs slot assumed in the [specification](#reference-a-specification) and borrows the NR FR2-1 resource block count.
+- **6G on 200 MHz:** 5G stays at 100 MHz, so 6G can also be twice as wide as the shared carrier. [Section 11.14](#1114-6g-carrier-of-200-mhz) simulates this with 546 blocks of 30 kHz.
 - **Antenna ports** are modelling choices based on the 64T64R and 256T256R arrays in the specification.
 
 ## 5. Workload model
@@ -973,14 +977,14 @@ Proposed time budget for the decision slot (500 µs at 30 kHz):
 | 5. Check that allocations stay inside the grants | 50 µs | 400 µs |
 | Margin | 100 µs | 500 µs |
 
-Step 2 has been measured with a C++ version of the arbitrator. The hardest decision took 2 µs on a laptop ([section 11.10](#1110-arbitrator-in-c)).
+Step 2 has been measured with a C++ version of the arbitrator. The hardest decision took 2.5 µs on a laptop ([section 11.10](#1110-arbitrator-in-c)).
 
 ### 8.6 Decision rule
 
 1. **Limit the carrier** to the blocks that the available DSP cores can process.
 2. **Reserve** fixed signals and active IoT resources.
 3. **Serve priority traffic** of both RATs first. If it does not fit, scale both down equally.
-4. **Give each RAT its guaranteed share** of the rest, but never more than it needs.
+4. **Give each RAT its guaranteed share** of the rest, but never more than it needs. If the 6G carrier is wider than the 5G carrier, 6G then fills the blocks that only it can use ([section 11.14](#1114-6g-carrier-of-200-mhz)).
 5. **Lend unused blocks** to the other RAT.
 6. **Convert the result** into DSP cores and CM banks.
 
@@ -1295,6 +1299,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E16** | Time of one arbitrator decision in C++, compared with the 30 µs budget | RQ1 |
 | **E17** | Seven cells with their own arbitrators, with free, fixed and common borders, uplink and beams | RQ1 |
 | **E18** | Carrier Aggregation of the 6G carriers, for different loads, reach, pools and feedback | RQ1, RQ3 |
+| **E19** | 6G carrier of 200 MHz that shares 100 MHz with 5G, for different loads, pools and guaranteed shares | RQ1, RQ3 |
 
 ### 9.7 Tools
 
@@ -1354,6 +1359,7 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E16** Decision time | Ready | `tools/cpp_arbitrator.py` |
 | **E17** Neighbor cells with their own arbitrator | Ready | `sim/multi_cell.py --experiment border`, `mix`, `margin`, `change`, `receiver`, `uplink`, `beams`, `tdd-beams` |
 | **E18** Carrier Aggregation | Ready | `sim/multi_carrier.py --experiment ca`, `ca-reach`, `ca-pool`, `ca-tdd` |
+| **E19** 6G carrier of 200 MHz | Ready | `sim/mrss_sim.py --experiment wide`, `wide-weight`, `wide-share`, `wide-tdd`, and `sim/multi_carrier.py --experiment wide-pool`, `wide-ca` |
 
 ### 9.10 Calibration and validation
 
@@ -1643,9 +1649,9 @@ if __name__ == "__main__":
 python3 sim/mrss_sim.py                             # one run
 python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
-python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6 to 11.9, about 14 minutes
+python3 sim/mrss_sim.py --experiment all            # all tables below, in 11.6 to 11.9 and 11.14, about 16 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s tests               # 209 tests, about 8 minutes
+python3 -m unittest discover -s tests               # 221 tests, about 9 minutes
 ```
 
 **What happens in each slot**
@@ -2553,26 +2559,27 @@ python3 -m unittest tests.test_cpp_arbitrator            # tests of the C++ vers
 
 The program has two source files, so an editor button that compiles only `main.cpp` fails with "undefined symbols". In VS Code, use Cmd+Shift+B or Ctrl+Shift+B. This needs a C++17 compiler (g++ or clang++). On macOS, `xcode-select --install` provides one. Without a compiler, the tests are skipped and everything else still works.
 
-**What is compared:** 100,000 decisions, taken from random settings and from simulator runs. Both versions must return the same blocks, cores, memory banks and core owners. All results are equal.
+**What is compared:** 120,000 decisions, taken from random settings and from simulator runs. Both versions must return the same blocks, cores, memory banks and core owners. All results are equal.
 
 **What is timed:** one complete decision, which means the split of the blocks and the assignment of cores and banks. Times in microseconds:
 
 | Decisions | Python, median / slowest | C++, median / slowest | C++ with cold caches, median | C++ over 30 µs, with interruptions |
 | :--- | ---: | ---: | ---: | ---: |
-| Random settings | 239 / 714 | 1.0 / 2.0 | 1.8 | 446 of 1,000,000 |
-| Normal load | 28 / 105 | 0.3 / 0.4 | 0.5 | 57 of 1,000,000 |
-| Overload | 37 / 110 | 0.4 / 0.4 | 0.7 | 111 of 1,000,000 |
-| TDD, moving cores | 60 / 154 | 0.5 / 1.0 | 1.0 | 143 of 1,000,000 |
-| Beams | 210 / 509 | 0.8 / 1.3 | 1.4 | 163 of 1,000,000 |
+| Random settings | 300 / 674 | 1.2 / 2.5 | 2.1 | 433 of 1,000,000 |
+| Normal load | 32 / 92 | 0.3 / 0.4 | 0.6 | 74 of 1,000,000 |
+| Overload | 42 / 714 | 0.4 / 0.4 | 0.7 | 98 of 1,000,000 |
+| TDD, moving cores | 68 / 122 | 0.5 / 1.0 | 1.1 | 168 of 1,000,000 |
+| 6G on 200 MHz ([section 11.14](#1114-6g-carrier-of-200-mhz)) | 96 / 186 | 0.9 / 1.0 | 1.6 | 792 of 1,000,000 |
+| Beams | 220 / 415 | 0.8 / 1.4 | 1.4 | 187 of 1,000,000 |
 
 Measured on a laptop with an Intel Core i5-8279U (2.4 GHz), macOS and Apple clang 17. "Slowest" is the hardest decision without interruptions: each one is repeated, and its fastest time counts. "Cold caches" means that other data fills the processor caches before each decision, as other work would do in a real slot.
 
 **What this shows**
 
-- **The rule fits the budget.** The hardest decision takes 2.0 µs, about 15 times less than 30 µs. The arbitrator needs only a small part of one CPU core.
-- **The work is limited in advance.** A decision tests whether a split fits the hardware at most 211 times, whatever the schedulers report. The most seen here is 119. This count does not depend on the computer.
-- **The operating system is the real risk.** In up to 0.05% of the cases, a decision took longer than 30 µs because the system interrupted the program. The longest pause was 9.5 ms, or 19 slots. A real arbitrator needs a CPU core of its own and a real-time operating system.
-- **Python would be too slow.** Even at normal load, its median uses almost the whole budget.
+- **The rule fits the budget.** The hardest decision takes 2.5 µs, about 12 times less than 30 µs. The arbitrator needs only a small part of one CPU core.
+- **The work is limited in advance.** A decision tests whether a split fits the hardware at most 251 times, whatever the schedulers report. The most seen here is 136. This count does not depend on the computer.
+- **The operating system is the real risk.** In up to 0.08% of the cases, a decision took longer than 30 µs because the system interrupted the program. The longest pause was 12.3 ms, or about 25 slots. A real arbitrator needs a CPU core of its own and a real-time operating system.
+- **Python would be too slow.** Even at normal load, its median is already above the budget.
 
 **Limits:** this is a laptop and not a baseband processor, so the times are a first indication. Collecting reports and sending grants are separate steps in section 8.5 and are not included. With beams, the simulator tries up to nine ways to share blocks in each slot. Each try needs one decision like those above, plus an estimate of the data it would carry. That search is not part of the C++ version. The checks and fallback states of [section 8.7](#87-operating-states-and-faults) are not included either, except that faulty input is refused.
 
@@ -2963,6 +2970,128 @@ Average of three runs of one second with one sector, 40% 5G and 40% 6G load on t
 
 **Limits:** a job for one core is the simplest form of AI work. Real accelerators run larger jobs on many cores at once, and starting or loading them takes time. AI and sensing do not slow the radio through memory or buses here, although they would on real hardware. A stopped job loses all its work. The radio, sensing and AI are assumed to run equally well on the same kind of core. The slack of 26.8 µs comes from the timing budget in Reference A and is not a measurement.
 
+### 11.14 6G carrier of 200 MHz
+
+A 5G carrier below 7 GHz can be at most 100 MHz wide [[8]](#references). 3GPP plans 6G channels of up to 400 MHz [[9]](#references). A 6G carrier of 200 MHz can therefore share only a part with one 5G carrier:
+
+```text
+              |<------- 5G carrier, 100 MHz ------->|
+              +-------------------------------------+-------------------------------------+
+Blocks        |  273 shared blocks (MRSS)           |  273 blocks, only for 6G            |
+              |  5G ->                       <- 6G  |                               <- 6G |
+              +-------------------------------------+-------------------------------------+
+              |<--------------------------- 6G carrier, 200 MHz ------------------------->|
+```
+
+```bash
+python3 sim/mrss_sim.py --mhz6 200 --cores 20 --banks 20 --load5 0.6 --load6 1.0 --weight6 0.1
+python3 sim/multi_carrier.py --mhz6 200 --mid5 0.6 --mid6 0.9 --piece_us 2         # with the new band
+python3 sim/mrss_sim.py --experiment wide                # also wide-weight, wide-share, wide-tdd
+python3 sim/multi_carrier.py --experiment wide-pool      # also wide-ca
+```
+
+`--mhz6` accepts 100 to 400 MHz. Loads stay shares of 100 MHz, so `--load6 1.4` is 140% of what 100 MHz can carry.
+
+**How the arbitrator divides the wider carrier**
+
+1. **6G uses its own blocks first.** It needs the shared blocks only for the rest, so more of them are left for 5G.
+2. **The guaranteed share (`--weight6`) counts for the shared part only.**
+3. **5G keeps its cores.** If the pool is too small for all 546 blocks, the guaranteed shares on the shared part get their cores first, and the blocks of 6G alone come after them. 5G then gets as many blocks as on a 100 MHz carrier, except that the last core can go to 6G.
+
+**What 200 MHz needs per sector at full load**
+
+| | 100 MHz | 200 MHz |
+| :--- | ---: | ---: |
+| Resource blocks at 30 kHz | 273 | 546 |
+| FFT size | 4,096 | 8,192 |
+| FFT work | 1 | about 2.2 times |
+| DSP cores (calculated / pool in the simulator) | 9.5 / 11 | 19 / 20 |
+| CM banks per half (calculated / used here) | 9.3 / 11 | 18.5 / 20 |
+
+**Results**
+
+Average of five runs for one carrier and three runs for several. Latency is the 99th percentile. For one carrier, the pool has as many CM banks per half as cores. No slot is late in any run.
+
+*Traffic and pool size, one carrier*
+
+| 5G / 6G load | 6G carrier | Cores | 5G rate | 6G rate | 5G latency | 6G latency |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 40% / 40% | 100 MHz | 11 | 0.75 Gbps | 0.76 Gbps | 7.7 ms | 7.7 ms |
+| 40% / 40% | 200 MHz | 11 | 0.75 Gbps | 0.76 Gbps | 4.5 ms | 4.0 ms |
+| 40% / 40% | 200 MHz | 20 | 0.75 Gbps | 0.76 Gbps | 3.5 ms | 3.8 ms |
+| 60% / 60% | 100 MHz | 11 | 0.82 Gbps | 0.82 Gbps | **Overload** | **Overload** |
+| 60% / 60% | 200 MHz | 11 | 0.85 Gbps | 1.05 Gbps | **Overload** | **Overload** |
+| 60% / 60% | 200 MHz | 14 | 1.13 Gbps | 1.13 Gbps | 19.0 ms | 4.0 ms |
+| 60% / 60% | 200 MHz | 17 | 1.13 Gbps | 1.13 Gbps | 4.7 ms | 3.5 ms |
+| 40% / 140% | 100 MHz | 11 | 0.75 Gbps | 0.89 Gbps | 11.6 ms | **Overload** |
+| 40% / 140% | 200 MHz | 11 | 0.75 Gbps | 1.13 Gbps | 8.6 ms | **Overload** |
+| 40% / 140% | 200 MHz | 17 | 0.75 Gbps | 2.21 Gbps | 8.6 ms | **Overload** |
+| 40% / 140% | 200 MHz | 20 | 0.75 Gbps | 2.60 Gbps | 9.0 ms | 77.6 ms |
+
+*Guaranteed 6G share on the shared part, 20 cores*
+
+| 5G / 6G load | Guaranteed 6G share | 5G latency | 6G latency |
+| :--- | ---: | ---: | ---: |
+| 75% / 100% | 0% | 4.8 ms | 20.5 ms |
+| 75% / 100% | 10% | 10.4 ms | 17.5 ms |
+| 75% / 100% | 25% | **Overload** | 5.0 ms |
+| 75% / 100% | 50% | **Overload** | 3.5 ms |
+| 85% / 120% | 0% | 14.1 ms | **Overload** |
+| 85% / 120% | 10% or 25% | **Overload** | **Overload** |
+| 85% / 120% | 50% | **Overload** | 4.7 ms |
+
+*Users move from 5G to 6G, 20 cores and a guaranteed 6G share of 10%*
+
+| 5G / 6G load | 5G latency | 6G latency | Cores in use on average |
+| :--- | ---: | ---: | ---: |
+| 80% / 80% | 13.8 ms | 4.0 ms | 18.2 |
+| 60% / 100% | 4.0 ms | 5.3 ms | 18.2 |
+| 40% / 120% | 3.7 ms | 4.8 ms | 18.1 |
+| 20% / 140% | 4.0 ms | 4.4 ms | 18.2 |
+
+*TDD with DDDSU, 60% / 100% downlink and 40% / 100% uplink load*
+
+| 6G carrier | Cores | Downlink 5G / 6G | Uplink 5G / 6G |
+| ---: | ---: | ---: | ---: |
+| 100 MHz | 11 | **Overload** / **Overload** | 36.5 ms / **Overload** |
+| 200 MHz | 11 | **Overload** / **Overload** | 24.5 ms / **Overload** |
+| 200 MHz | 16 | **Overload** / 8.2 ms | 18.9 / 23.7 ms |
+| 200 MHz | 20 | 15.2 / 5.5 ms | 12.5 / 9.4 ms |
+
+*With the new band at 80% load, and 60% 5G and 90% 6G load on the mid-band, no TDD. The last row keeps a reserve of 6.25%*
+
+| 6G mid-band | Pool | Cores | Time per switch | 5G mid-band | 6G mid-band | 6G new band |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: |
+| 100 MHz | Separate, 11 + 37 | 48 | 0 | **Overload** | **Overload** | 1.5 ms |
+| 200 MHz | Separate, 20 + 37 | 57 | 0 | 5.5 ms | 3.5 ms | 1.5 ms |
+| 200 MHz | Shared | 36 | 0 | 5.5 ms | 3.5 ms | 1.9 ms |
+| 200 MHz | Shared | 32 | 0 | 5.5 ms | 3.5 ms | **Overload** |
+| 200 MHz | Shared | 40 | 2 µs | 5.5 ms | 3.5 ms | 1.5 ms |
+
+*Wider carrier or Carrier Aggregation (CA), same mid-band load, 11 + 37 cores for 100 MHz and 20 + 37 for 200 MHz*
+
+| New band load | 6G mid-band | CA | 5G mid-band | 6G mid-band | 6G new band |
+| ---: | ---: | :--- | ---: | ---: | ---: |
+| 50% | 100 MHz | Off | **Overload** | **Overload** | 0.9 ms |
+| 50% | 100 MHz | Fast | 4.0 ms | 4.0 ms | 0.9 ms |
+| 50% | 200 MHz | Off | 5.5 ms | 3.5 ms | 0.9 ms |
+| 50% | 200 MHz | Fast | 3.8 ms | 3.5 ms | 0.9 ms |
+| 80% | 100 MHz | Off | **Overload** | **Overload** | 1.5 ms |
+| 80% | 100 MHz | Fast | **Overload** | **Overload** | 1.5 ms |
+| 80% | 200 MHz | Off | 5.5 ms | 3.5 ms | 1.5 ms |
+| 80% | 200 MHz | Fast | 3.8 ms | 3.8 ms | 1.6 ms |
+
+**What this shows**
+
+- **Spectrum alone is not enough.** At 60% + 60% load, 200 MHz with the old 11 cores stays overloaded. 14 cores are enough at this load, and 20 are needed to use the whole carrier.
+- **5G gains too.** 6G moves to its own blocks and leaves more of the shared part to 5G. At 40% + 40% load, latency falls from 7.7 to about 4 ms with the same 11 cores.
+- **The guaranteed share for 6G must become smaller.** 6G already owns 273 blocks. With 50% of the shared part on top, 5G was overloaded at 75% load, although all traffic fits on the carrier. With 10%, both RATs were served.
+- **One pool serves the whole change from 5G to 6G.** The same 20 cores carry 160% load, whether 5G or 6G has most of the traffic.
+- **Sharing with the new band saves more than before.** With 2 µs per switch, 40 common cores do the work of 20 + 37 separate ones. This is even less than the 48 separate cores of the site with 100 MHz.
+- **Try Carrier Aggregation first if the new band has room.** At 50% load there, CA removes the overload without more spectrum on the mid-band. At 80% it does not, but the wider carrier does.
+
+**Limits:** 5G has one carrier here. With 5G Carrier Aggregation, it could use the second 100 MHz as well, and all 200 MHz could be shared. The model gives each block the same power, so 200 MHz sends twice the power of 100 MHz. All 6G devices can use the full width, while the first ones may support less. The fixed 6G signals stay at 4 blocks. The radio unit, the FFT and the fronthaul must support 200 MHz, which the simulators do not check. Sections 7.6 and 11.11 still use 100 MHz.
+
 ## 12. Assumptions and open points
 
 | Topic | What to know |
@@ -2978,6 +3107,7 @@ Average of three runs of one second with one sector, 40% 5G and 40% 6G load on t
 | **Timing budget** | Design targets from the specification, not measurements. Only the arbitration step has been measured, on a laptop ([section 11.10](#1110-arbitrator-in-c)). |
 | **Power and cost** | Model outputs that depend on the assumptions in section A4. |
 | **Carrier Aggregation** | Included with `--ca` for the two 6G carriers in downlink ([section 11.12](#1112-carrier-aggregation)). The 6G rules are assumed to be like 5G. |
+| **6G carrier wider than 100 MHz** | Included with `--mhz6` in the simulators for one and for several carriers ([section 11.14](#1114-6g-carrier-of-200-mhz)). All other results use 100 MHz. |
 | **Sensing and edge AI** | Included only in `sim/edge_ai.py` ([section 11.13](#1113-sensing-and-edge-ai)). Memory and bus delays are not. |
 | **Not covered** | Mobility, core network performance and O-RAN interfaces. |
 
@@ -3325,7 +3455,7 @@ tools/            scripts that build the PDF, and compare and time the C++ versi
 | [sim/models/beams.py](./sim/models/beams.py) | Beam model, used by both simulators |
 | [sim/models/neighbors.py](./sim/models/neighbors.py) | Interference from neighbor cells, used by all simulators |
 | [sim/models/control.py](./sim/models/control.py) | Control regions, used by both simulators |
-| [tests/test_mrss_sim.py](./tests/test_mrss_sim.py), [tests/test_multi_carrier.py](./tests/test_multi_carrier.py), [tests/test_uplink_power.py](./tests/test_uplink_power.py), [tests/test_beams.py](./tests/test_beams.py), [tests/test_neighbors.py](./tests/test_neighbors.py), [tests/test_control.py](./tests/test_control.py), [tests/test_multi_cell.py](./tests/test_multi_cell.py), [tests/test_edge_ai.py](./tests/test_edge_ai.py), [tests/test_combinations.py](./tests/test_combinations.py) | Tests for the simulators |
+| [tests/test_mrss_sim.py](./tests/test_mrss_sim.py), [tests/test_multi_carrier.py](./tests/test_multi_carrier.py), [tests/test_uplink_power.py](./tests/test_uplink_power.py), [tests/test_beams.py](./tests/test_beams.py), [tests/test_neighbors.py](./tests/test_neighbors.py), [tests/test_control.py](./tests/test_control.py), [tests/test_multi_cell.py](./tests/test_multi_cell.py), [tests/test_edge_ai.py](./tests/test_edge_ai.py), [tests/test_wide.py](./tests/test_wide.py), [tests/test_combinations.py](./tests/test_combinations.py) | Tests for the simulators |
 | [cpp/arbitrator.hpp](./cpp/arbitrator.hpp), [cpp/arbitrator.cpp](./cpp/arbitrator.cpp) | The arbitrator in C++ |
 | [cpp/main.cpp](./cpp/main.cpp) | Program that repeats or times decisions |
 | [tests/test_cpp_arbitrator.py](./tests/test_cpp_arbitrator.py) | Tests that compare the C++ version with Python |

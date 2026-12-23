@@ -22,8 +22,9 @@ from cpp_arbitrator import (BUDGET_US, RUNS, Decision, build, compiler,  # noqa:
 from mrss_sim import Config, Slot  # noqa: E402
 
 # Checks of one split: 1 for the fixed signals, then three times 1 for the target, 9 for the
-# common steps and 30 for each RAT with the largest demand that is accepted
-MOST_CHECKS = 1 + 3 * (1 + 9 + 2 * 30)
+# common steps and 30 for each RAT with the largest demand that is accepted. A wider 6G carrier
+# has one more step for 6G alone
+MOST_CHECKS = 1 + 3 * (1 + 9 + 2 * 30) + (1 + 9 + 30)
 PLAIN = Decision(Config(), Slot(), (6, 5), (300, 300), (0, 0), 0)
 
 
@@ -51,6 +52,15 @@ class CppArbitrator(unittest.TestCase):
                  ((20, 10), (0, 0)): (28, 14)}
         results = replay(self.program, [replace(PLAIN, need=n, prio=p) for n, p in cases])
         self.assertEqual([r[:2] for r, _ in results], list(cases.values()))
+
+    def test_wider_6g_carrier(self):
+        """The same rule with 273 more blocks for 6G, as in README section 11.14."""
+        decisions = [replace(PLAIN, slot=Slot(carrier=273 + own, only6=own), need=need, prio=prio,
+                             cfg=Config(cores=c, banks=c, weight6=w))
+                     for own in (1, 137, 273, 819) for c in (3, 11, 20, 60) for w in (0.0, 0.5, 1.0)
+                     for need in ((0, 900), (900, 0), (900, 900), (200, 400))
+                     for prio in ((0, 0), (100, 100))]
+        self.assert_same(decisions)
 
     def test_random_settings(self):
         """Random settings find combinations that no simulator run contains."""
@@ -103,6 +113,7 @@ class CppArbitrator(unittest.TestCase):
         nan = float("nan")
         bad = [replace(PLAIN, need=(-1, 0)), replace(PLAIN, prio=(0, -1)),
                replace(PLAIN, need=(10 ** 9 + 1, 0)), replace(PLAIN, first=2),
+               replace(PLAIN, slot=Slot(only6=-1)), replace(PLAIN, slot=Slot(only6=274)),
                replace(PLAIN, slot=Slot(carrier=-1)), replace(PLAIN, slot=Slot(core=nan))]
         bad += [replace(PLAIN, cfg=Config(**change)) for change in (
             {"weight6": 1.5}, {"weight6": nan}, {"cores": -1}, {"fixed5": -1}, {"cost6": nan},
@@ -132,8 +143,10 @@ class CppArbitrator(unittest.TestCase):
                              cm6=100.0, headroom=100.0, switch_us=127.9)
             slot = Slot(carrier=100000, core=100.0, bank=100.0)
             done = run(program, "replay", [
-                Decision(extreme, slot, (50000, 50000), (10 ** 9,) * 2, prio, first)
-                for prio in ((0, 0), (10 ** 9,) * 2) for first in (0, 1)])
+                Decision(extreme, replace(slot, only6=own), (50000, 50000), (10 ** 9,) * 2, prio,
+                         first)
+                for prio in ((0, 0), (10 ** 9,) * 2) for first in (0, 1)
+                for own in (0, 50000, 100000)])
             self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_hardest_decision_meets_the_budget(self):

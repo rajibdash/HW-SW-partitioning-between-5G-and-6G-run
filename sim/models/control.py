@@ -42,8 +42,9 @@ class Control:
     one slot after the decision.
     """
 
-    def __init__(self, slots, plan, rb, symbols, overlap, cce):
+    def __init__(self, slots, plan, rb, symbols, overlap, cce, only6=0):
         """slots and plan come from frame(). rb is the width of the carrier.
+        only6 are the extra blocks of a wider 6G carrier, whose region is longer in frequency.
 
         cce is the mean number of control channel elements per message. A device with a weak
         signal needs more of them.
@@ -52,6 +53,8 @@ class Control:
         self.limited = [s > 0 for s in symbols]            # 0 symbols: region is not modelled
         self.size = [int(rb * s / BLOCKS_PER_CCE / cce + 1e-9)
                      for s in (symbols[0] - common, symbols[1] - common, common)]
+        self.size[1] = int((rb * (symbols[1] - common) + only6 * symbols[1])
+                           / BLOCKS_PER_CCE / cce + 1e-9)
         self.left = {}                                     # region -> free messages
         self.open = {}                                     # region -> slots not decided yet
         n = len(slots)

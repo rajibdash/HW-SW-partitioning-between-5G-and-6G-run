@@ -5,7 +5,7 @@
 //   arbitrator replay          prints the result of every decision, to compare it with Python
 //   arbitrator time [rounds]   measures how long the decisions take
 //
-// Each input line is one decision with 24 numbers, written by tools/cpp_arbitrator.py. Real
+// Each input line is one decision with 25 numbers, written by tools/cpp_arbitrator.py. Real
 // numbers use hexadecimal form, which keeps every digit.
 #include <algorithm>
 #include <chrono>
@@ -77,6 +77,7 @@ bool read_cases(std::vector<Case>& cases) {
         c.switch_us = in.real();
         mrss::Slot s;
         s.carrier = in.integer();
+        s.only6 = in.integer();
         for (double* x : {&s.core, &s.bank, &s.shared_core, &s.shared_bank}) *x = in.real();
         mrss::PerRat<int> owned{};
         for (int& x : owned) x = in.integer();

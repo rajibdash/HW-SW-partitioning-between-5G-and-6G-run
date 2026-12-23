@@ -34,6 +34,7 @@ Status check(const Config& c) noexcept {
 // Checks what arrives in every slot.
 bool valid(const Demand& d, const Slot& s, int first) noexcept {
     bool ok = (first == 0 || first == 1) && within(s.carrier, 0, kMaxSize) &&
+              within(s.only6, 0, s.carrier) &&
               within(s.core, 0, 100) && within(s.bank, 0, 100) &&
               within(s.shared_core, 0, 100) && within(s.shared_bank, 0, 100);
     for (int r = 0; r < 2; ++r) {
@@ -111,7 +112,8 @@ int Arbitrator::banks(int rat, int rb, const Slot& slot) const noexcept {
 bool Arbitrator::fit(const PerRat<int>& rb, const Slot& slot, int& checks) const noexcept {
     ++checks;
     // 64 bits, because two large demands together do not fit into 32 bits
-    if (static_cast<std::int64_t>(rb[0]) + rb[1] > slot.carrier) {
+    if (static_cast<std::int64_t>(rb[0]) + rb[1] > slot.carrier ||
+        rb[0] > slot.carrier - slot.only6) {
         return false;
     }
     const auto allowed = [this](int a, int b, int size) noexcept {
@@ -177,10 +179,16 @@ Split Arbitrator::split(const Demand& demand, const Slot& slot, int first) const
     // 1. Urgent traffic
     PerRat<int> rb = raise_to(fixed, urgent, slot, first, out.checks);
     // 2. The guaranteed share of the rest, but never more than a RAT needs
-    const int left = slot.carrier - rb[0] - rb[1];
+    const int own = std::max(0, slot.only6 - rb[1]);   // free blocks that only 6G can use
+    const int left = slot.carrier - rb[0] - rb[1] - own;
     const int share6 = static_cast<int>(left * config_.weight6);
     share = {std::min(full[0], rb[0] + left - share6), std::min(full[1], rb[1] + share6)};
+    const int most6 = std::min(full[1], rb[1] + share6 + own);
     rb = raise_to(rb, share, slot, first, out.checks);
+    // A wider 6G carrier: its own blocks come after the guaranteed share of 5G
+    if (slot.only6 > 0) {
+        rb = raise_to(rb, {rb[0], most6}, slot, first, out.checks);
+    }
     // 3. Lend what one RAT does not need to the other
     out.rb = raise_to(rb, full, slot, first, out.checks);
     return out;

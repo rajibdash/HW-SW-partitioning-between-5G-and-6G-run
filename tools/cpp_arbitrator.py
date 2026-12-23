@@ -43,6 +43,8 @@ RUNS = {
     "normal load": Config(),
     "overload": Config(load5=0.7, load6=0.7),
     "TDD, moving cores": Config(tdd="DDDSU", switch_us=25, cost6=1.3),
+    "6G on 200 MHz": Config(tdd="DDDSU", mhz6=200, load5=0.6, load6=1.4, ul6=1.2, cores=16,
+                            banks=16),
     "beams": Config(tdd="DDDSU", beams=4, load5=0.8, load6=0.8, cores=22, banks=22),
 }
 
@@ -69,7 +71,7 @@ class Decision:
                                                         mixed(memory_cost, s.sharing)]
         values = [int(c.policy[1]), c.cores, c.banks, c.fixed5, c.fixed6, float(c.weight6),
                   float(c.cost5), float(c.cost6), float(c.cm5), float(c.cm6), float(c.headroom),
-                  float(c.switch_us), s.carrier, float(s.core), float(s.bank), *sharing,
+                  float(c.switch_us), s.carrier, s.only6, float(s.core), float(s.bank), *sharing,
                   *self.owned, *self.need, *self.prio, self.first]
         return " ".join(v.hex() if isinstance(v, float) else str(v) for v in values)
 
@@ -125,7 +127,9 @@ def random_decisions(count, seed=1):
                      cm5=rng.uniform(0.3, 3), cm6=rng.uniform(0.3, 3),
                      headroom=rng.choice((0.0, rng.random())),
                      switch_us=rng.choice((0.0, rng.uniform(0, 120))))
-        slot = Slot(carrier=rng.choice((273, 117, rng.randint(20, 600))),
+        width = rng.choice((273, 117, rng.randint(20, 600)))
+        own = rng.choice((0, 0, 273, rng.randint(1, 900)))
+        slot = Slot(carrier=width + own, only6=own,
                     core=rng.uniform(0.3, 1.5), bank=rng.uniform(0.3, 1.5),
                     sharing=rng.choice(levels))
         own5 = rng.randint(0, cores)

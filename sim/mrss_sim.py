@@ -5,8 +5,9 @@ Models one shared carrier, a two-slot arbitration delay, HARQ retransmissions,
 separate DSP and common memory (CM) costs for 5G and 6G, the time lost when a DSP core
 moves from one RAT to the other, a TDD pattern with separate downlink and uplink, and the
 limited transmit power of devices, beams that let several devices share a block, and
-interference from neighbor cells, and the control regions of both RATs.
-Needs only standard Python (3.11 or later). See README.md, sections 11.3 and 11.6 to 11.9.
+interference from neighbor cells, and the control regions of both RATs. The 6G carrier can be
+wider than the 5G carrier. Its extra blocks then only serve 6G.
+Needs only standard Python (3.11 or later). See README.md, sections 11.3, 11.6 to 11.9 and 11.14.
 
 Author: Rajib Dash
 
@@ -17,6 +18,7 @@ Author: Rajib Dash
   python3 sim/mrss_sim.py --beams 2 --cores 22 --banks 24 --load5 0.7 --load6 0.7
   python3 sim/mrss_sim.py --nb_load 0.5 --load5 0.3 --load6 0.3    # neighbor cells
   python3 sim/mrss_sim.py --ctrl5 2 --ctrl6 2 --ctrl_overlap 1     # control regions
+  python3 sim/mrss_sim.py --mhz6 200 --cores 20 --banks 20 --load6 1.2    # wider 6G carrier
   python3 sim/mrss_sim.py --experiment all         # all experiments
 """
 import argparse
@@ -41,7 +43,7 @@ from models.neighbors import Neighbors, other_rat
 from models.uplink_power import STEP, UNLIMITED, Device, Uplink
 
 SLOT_MS = 0.5                  # 30 kHz subcarrier spacing
-CARRIER_RB = 273               # 100 MHz at 30 kHz
+CARRIER_RB = 273               # 100 MHz at 30 kHz, the widest 5G carrier below 7 GHz
 CORES_PER_RB = 9.5 / 273       # DSP cores per resource block at cost 1.0
 BANKS_PER_RB = 9.26 / 273      # 256 KB CM banks per buffer half at cost 1.0
 INFO_BITS_PER_RB = 12 * 12 * 4 * 8 * 0.75   # 4 layers, 256-QAM, code rate 0.75
@@ -107,6 +109,20 @@ class Config:
     ctrl6: int = 0             # control symbols of 6G. 0: this region is not modelled
     ctrl_overlap: float = 0.0  # part of the shorter region that both RATs use, 0 to 1
     ctrl_cce: float = 4.0      # mean size of a control message, in elements (CCE)
+    mhz6: float = 100          # width of the 6G carrier. 5G shares 100 MHz of it. Loads stay
+                               # shares of 100 MHz, so load6 can be above 1 on a wider carrier
+
+
+def own_blocks(mhz6):
+    """Blocks that only 6G can use, for a 6G carrier of this width in MHz.
+
+    Why: a 5G carrier below 7 GHz ends at 100 MHz, while 6G is planned with up to 400 MHz. Only
+    the first 100 MHz can then be shared.
+    Example: 200 MHz have 546 blocks. 273 of them are shared, and 273 belong to 6G.
+    """
+    if not 100 <= mhz6 <= 400:
+        raise ValueError("mhz6 must be 100 to 400")
+    return round(CARRIER_RB * (mhz6 - 100) / 100)
 
 
 @dataclass(frozen=True)
@@ -125,6 +141,11 @@ class Slot:
     core: float = 1.0          # cost factors on top of the cost of each RAT
     bank: float = 1.0
     sharing: tuple = (1, 1.0)  # with beams: devices per block, and part of the blocks
+    only6: int = 0             # part of the carrier that 5G cannot use, because 6G is wider
+
+    def holds(self, rb):
+        """True if the split rb = (5G, 6G) has room on the carrier."""
+        return rb[0] + rb[1] <= self.carrier and rb[0] <= self.carrier - self.only6
 
     def load(self, rb, fixed, cost=dsp_cost):
         """Size of rb blocks for the hardware, counted in blocks with one device.
@@ -136,11 +157,21 @@ class Slot:
         return fixed + (rb - fixed) * mixed(cost, self.sharing)
 
 
-def frame(cfg, rb=CARRIER_RB, control=0):
+def _slot(rb, symbols, only6, symbols6):
+    """A slot with room for data in some of its symbols, counted in full-slot blocks.
+
+    symbols is their number on the shared part, and symbols6 the one on the part of 6G only.
+    """
+    own = int(only6 * symbols6 / SYMBOLS)
+    return Slot(carrier=int(rb * symbols / SYMBOLS) + own, only6=own)
+
+
+def frame(cfg, rb=CARRIER_RB, control=0, only6=0, control6=0):
     """Slot types of one TDD period, and which slots are decided at each position.
 
     rb is the width of the carrier. control is the number of symbols that both control regions
     take from each downlink slot. Without a pattern, all slots are downlink in this respect.
+    only6 are the extra blocks of a wider 6G carrier, and control6 the control symbols there.
 
     Why: downlink can be decided shortly before it is sent. For uplink, the device must first
     receive the grant in a downlink slot and then needs time to prepare its data.
@@ -152,14 +183,15 @@ def frame(cfg, rb=CARRIER_RB, control=0):
     applies. Example: in DDDSU, position 1 decides 2 slots ahead (S) and 3 slots ahead (U).
     """
     if not cfg.tdd:
-        return [Slot(carrier=int(rb * (SYMBOLS - control) / SYMBOLS))], [[GRANT_DELAY]]
+        return [_slot(rb, SYMBOLS - control, only6, SYMBOLS - control6)], [[GRANT_DELAY]]
     if set(cfg.tdd) - set("DSU") or "U" not in cfg.tdd or not set(cfg.tdd) & set("DS"):
         raise ValueError("tdd needs downlink (D or S) and uplink (U) slots, for example DDDSU")
     if cfg.ul_prep < 1:
         raise ValueError("ul_prep must be at least 1")
-    types = {kind: Slot(False, int(rb * (symbols - control) / SYMBOLS), cfg.dl_cost, cfg.dl_cm)
+    types = {kind: replace(_slot(rb, symbols - control, only6, symbols - control6),
+                           core=cfg.dl_cost, bank=cfg.dl_cm)
              for kind, symbols in (("D", SYMBOLS), ("S", SPECIAL_SYMBOLS))}
-    types["U"] = Slot(True, rb)
+    types["U"] = Slot(True, rb + only6, only6=only6)
     n = len(cfg.tdd)
     leads = []
     for i, kind in enumerate(cfg.tdd):
@@ -255,7 +287,7 @@ class Limits:
         This is the only place where the three policies differ in what they allow. The arbitrator
         just asks this question and needs no knowledge about the hardware.
         """
-        if rb[0] + rb[1] > slot.carrier:
+        if not slot.holds(rb):
             return False
         for use, size in ((self.cores, self.cfg.cores), (self.banks, self.cfg.banks)):
             a, b = use(0, rb[0], slot), use(1, rb[1], slot)
@@ -319,6 +351,8 @@ def arbitrate(need, prio, limits, first=0, slot=Slot()):
     2. give each RAT up to its guaranteed share of the rest (weight6),
     3. lend what one RAT does not need to the other.
     Each step only raises the split and stops at the hardware limits.
+    If the 6G carrier is wider, 6G uses its own blocks before the shared ones. They are filled
+    after step 2, so that they cannot take the cores that the guaranteed share of 5G needs.
 
     need and prio are (5G, 6G) blocks, and prio is part of need. Returns the blocks per RAT,
     including the fixed blocks.
@@ -330,11 +364,15 @@ def arbitrate(need, prio, limits, first=0, slot=Slot()):
     full = [fixed[r] + need[r] for r in (0, 1)]
     rb = _raise_to(fixed, [fixed[r] + min(prio[r], need[r]) for r in (0, 1)], limits, first,
                    slot)
-    left = slot.carrier - sum(rb)
+    own = max(0, slot.only6 - rb[1])                       # free blocks that only 6G can use
+    left = slot.carrier - sum(rb) - own
     share6 = int(left * cfg.weight6)
     share = (left - share6, share6)
+    most6 = min(full[1], rb[1] + share6 + own)
     rb = _raise_to(rb, [min(full[r], rb[r] + share[r]) for r in (0, 1)], limits, first,
                    slot)
+    if slot.only6:
+        rb = _raise_to(rb, [rb[0], most6], limits, first, slot)
     return _raise_to(rb, full, limits, first, slot)
 
 
@@ -365,6 +403,8 @@ class Flow:
     count all slots and are used to check that no data disappears. stat counts only the slots
     after the warm-up and is used for the results.
     """
+
+    widest = CARRIER_RB        # blocks of the largest slot, where the search for demand can stop
 
     def __init__(self, load):
         """Create an empty flow. load is the new traffic as a share of the full carrier."""
@@ -537,7 +577,7 @@ class DeviceFlow(Flow):
                 need = prio = min(prio, sum(list(blocks.values())[:messages]))
         granted, slots = max(0, granted - again), sum(1 for n in coming if n)
         for arrived, data, device in self.queue:
-            if uplink and arrived > self.reported or need >= CARRIER_RB:
+            if uplink and arrived > self.reported or need >= self.widest:
                 break                                      # unknown, or more than a slot
             if messages is not None and self.asked >= messages:
                 break
@@ -803,11 +843,13 @@ def arbitrate_beams(flows, coming, limits, first, slot, levels, messages=None):
     fixed = limits.fixed
     left = [flow.after(granted, slot.uplink) for flow, granted in zip(flows, coming)]
     waiting = sum(sum(b.data for b in retx) + sum(b[1] for b in bursts) for retx, bursts in left)
+    room = [slot.carrier - sum(fixed)] * 2
+    room[0] = min(room[0], slot.carrier - slot.only6 - fixed[0])
     most, best, worse = -1, None, 0
     allowed = (None, None) if messages is None else messages(
         [len({b.device for b in retx}) + len(bursts) for retx, bursts in left])
     for level in levels:
-        plan = [flow.try_out(rest, slot.carrier - sum(fixed), level, allowed[r])
+        plan = [flow.try_out(rest, room[r], level, allowed[r])
                 for r, (flow, rest) in enumerate(zip(flows, left))]
         need = [sum(g.width for g in groups) for groups in plan]
         prio = [sum(g.width for g in groups if g.urgent) for groups in plan]
@@ -850,6 +892,10 @@ def device_flows(flows, cfg, loads, uplink, tag="", freq_ghz=3.5, ports=64, live
             own6 = loads[first + 1] / both if both else 0.5
             # A carrier with a single RAT here has the same single RAT next door
             theirs = cfg.nb_share6 if 0 < own6 < 1 else own6
+            if 0 < own6 < 1:                               # 6G always has its own blocks
+                extra = own_blocks(cfg.mhz6)
+                least = extra / (CARRIER_RB + extra)
+                own6, theirs = max(own6, least), max(theirs, least)
             neighbors = Neighbors(cfg.nb_load, cfg.cell_m, cfg.beam_db, ports, cfg.nb_same_db,
                                   other_rat(own6, theirs)[f % 2], freq_ghz)
         near = random.Random(f"{cfg.seed}-{tag}neighbors-{f}")
@@ -923,9 +969,11 @@ def run_cell(cfg, arrivals=None, trace=None, limits=None, live=None, loads=None)
         raise ValueError("warmup must be shorter than the run")
     regions = (cfg.ctrl5, cfg.ctrl6)
     check_control(regions, cfg.ctrl_overlap, cfg.ctrl_cce)
-    period, plan = frame(cfg, control=used_symbols(regions, cfg.ctrl_overlap))
+    only6 = own_blocks(cfg.mhz6)
+    period, plan = frame(cfg, control=used_symbols(regions, cfg.ctrl_overlap), only6=only6,
+                         control6=cfg.ctrl6)
     control = Control(period, plan, CARRIER_RB, regions, cfg.ctrl_overlap,
-                      cfg.ctrl_cce) if any(regions) else None
+                      cfg.ctrl_cce, only6) if any(regions) else None
 
     def kind(slot):
         """The Slot (direction, size, cost) of a slot number. The pattern repeats."""
@@ -954,6 +1002,8 @@ def run_cell(cfg, arrivals=None, trace=None, limits=None, live=None, loads=None)
     uplink = Uplink(cfg.ul_power, cfg.cell_m, cfg.ul_quality) if cfg.ul_power else None
     flows = device_flows(flows, cfg, (cfg.load5, cfg.load6, cfg.ul5, cfg.ul6), uplink,
                          live=live)
+    for flow in flows:
+        flow.widest = CARRIER_RB + only6
     shared = {}                                            # slots with their sharing
     messages = {}                                          # slot -> control messages per RAT
     # Blocks per slot, and (cores, useful capacity, moved cores), which are assigned slot by slot
@@ -1245,6 +1295,22 @@ def experiments(base):
                                    ctrl5=a, ctrl6=b, ctrl_overlap=o)
                            for n, a, b, o in ((4.0, 0, 0, 0.0), (4.0, 2, 2, 0.0), (4.0, 2, 2, 1.0),
                                               (8.0, 2, 2, 0.0), (8.0, 2, 2, 1.0))]),
+        "wide": ("6G carrier of 100 or 200 MHz, for different loads and pools",
+                 ("load5", "load6", "mhz6", "cores"),
+                 [replace(base, load5=a, load6=b, mhz6=w, cores=c, banks=c)
+                  for a, b in ((0.4, 0.4), (0.6, 0.6), (0.4, 1.4))
+                  for w, c in ((100, 11), (200, 11), (200, 14), (200, 17), (200, 20))]),
+        "wide-weight": ("Guaranteed 6G share of the shared part, 200 MHz and 20 cores",
+                        ("load5", "load6", "weight6"),
+                        [replace(base, load5=a, load6=b, mhz6=200, cores=20, banks=20, weight6=w)
+                         for a, b in ((0.75, 1.0), (0.85, 1.2)) for w in (0.0, 0.1, 0.25, 0.5)]),
+        "wide-share": ("Users move from 5G to 6G, 200 MHz and 20 cores", ("load5", "load6"),
+                       [replace(base, load5=a, load6=round(1.6 - a, 1), mhz6=200, cores=20,
+                                banks=20, weight6=0.1) for a in (0.8, 0.6, 0.4, 0.2)]),
+        "wide-tdd": ("6G carrier of 100 or 200 MHz with DDDSU", ("mhz6", "cores"),
+                     [replace(base, tdd="DDDSU", load5=0.6, load6=1.0, ul5=0.4, ul6=1.0, mhz6=w,
+                              cores=c, banks=c)
+                      for w, c in ((100, 11), (200, 11), (200, 16), (200, 20))]),
     }
 
 
