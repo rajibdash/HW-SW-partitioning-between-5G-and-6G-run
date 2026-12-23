@@ -14,6 +14,8 @@
 
 **Author:** Rajib Dash
 
+![Overview: a site whose radio, DSP cores and memory are shared by 5G and 6G, how the split moves in four stages, the main results, and the steps to a real site](./docs/images/overview.svg)
+
 This document explains how the hardware of a mobile site can be divided between 5G and 6G when both run on it: antennas, radio units, DSP cores, memory, accelerators and power. It covers what each system gets, who decides, how the split changes as 6G traffic grows, and how to roll it out.
 
 It also supports research on **hardware/software (HW/SW) co-design for baseband systems that run more than one radio access technology (RAT)**, with RAT workloads, a hardware model, worked cases and a simulator.
@@ -2958,6 +2960,7 @@ tools/            scripts that build the PDF, and compare and time the C++ versi
 | :--- | :--- |
 | [README.md](./README.md) | This document |
 | [docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf](./docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf) | The same content as one PDF, with table of contents, bookmarks and page numbers |
+| [docs/images/overview.svg](./docs/images/overview.svg) | Overview image at the top of this page |
 | [docs/images/gnb-hardware.svg](./docs/images/gnb-hardware.svg) | Diagram of the complete base station hardware |
 | [docs/images/vendor-platforms.svg](./docs/images/vendor-platforms.svg) | Diagram of five vendor platforms |
 | [docs/images/design-flow.svg](./docs/images/design-flow.svg) | Diagram of the design flow |
