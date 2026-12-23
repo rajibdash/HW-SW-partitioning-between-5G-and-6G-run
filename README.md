@@ -4,7 +4,7 @@
 [![Python 3.11 or later](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/cpp)
 [![Simulators need no packages](https://img.shields.io/badge/simulator_packages-none-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/sim)
-[![195 tests](https://img.shields.io/badge/tests-195-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
+[![209 tests](https://img.shields.io/badge/tests-209-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
 [![RATs: 5G and 6G](https://img.shields.io/badge/RAT-5G_%2B_6G-1d4ed8)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#12-hardware-partition-on-a-real-site)
 [![Read the PDF](https://img.shields.io/badge/docs-PDF-B91C1C)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf)
 [![Status: research](https://img.shields.io/badge/status-research-f59e0b)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#132-roadmap)
@@ -33,7 +33,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-calculations-and-simulators) |
-| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions, [section 11.11](#1111-neighbor-cells-with-their-own-arbitrator) for several cells, [section 11.12](#1112-carrier-aggregation) for Carrier Aggregation |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions, [section 11.11](#1111-neighbor-cells-with-their-own-arbitrator) for several cells, [section 11.12](#1112-carrier-aggregation) for Carrier Aggregation, [section 11.13](#1113-sensing-and-edge-ai) for sensing and edge AI |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | See what comes next | [Section 13](#13-future-improvements) |
@@ -50,6 +50,7 @@ cd HW-SW-partitioning-between-5G-and-6G-run
 python3 sim/mrss_sim.py                      # one simulation run
 python3 sim/multi_carrier.py                 # several carriers on one DSP pool
 python3 sim/multi_cell.py                    # seven neighbor cells
+python3 sim/edge_ai.py --ai fit              # edge AI on the cores that the radio leaves free
 python3 -m unittest discover -s tests        # check that everything works
 ```
 
@@ -115,11 +116,12 @@ python3 -m unittest discover -s tests        # check that everything works
 | Split of blocks, cores and memory, with TDD, uplink, beams, neighbor cells and control regions | **Simulated**, every table can be repeated | Measured values from real hardware |
 | Arbitrator | **Designed, simulated and timed in C++** | Test on a real-time baseband |
 | Carrier Aggregation of the two 6G carriers | **Calculated and simulated** in downlink | Uplink, and the final 6G rules |
-| Hardware or software for each function, sensing, edge AI | **Calculated** | Simulation inside a slot |
+| Sensing and edge AI on the radio's cores | **Calculated and simulated** | Memory and bus delays, and measurements on an accelerator |
+| Hardware or software for each function | **Calculated** | Simulation inside a slot |
 | Rollout steps and vendor comparison | **Described** from public information | Trial on a real site |
 | Power and cost ([Reference A](#reference-a-specification)) | **Taken from a separate specification** | Link to the simulators, and measurements |
 
-The main question is therefore answered by a model, not proven on a real network. Some parts can still be improved here, such as sensing and edge AI in the simulators ([section 13.2](#132-roadmap)). Proof needs a finished 6G standard and measurements on real hardware.
+The main question is therefore answered by a model, not proven on a real network. Some parts can still be improved here, such as the delays of memory and buses inside a slot ([section 13.2](#132-roadmap)). Proof needs a finished 6G standard and measurements on real hardware.
 
 **Do not mix the two kinds of numbers.** Core, memory and latency results come from the calculations and simulators here. Power and cost come from the specification in Reference A and include sales of AI capacity. Without these sales, its 6G site costs about 7.5% more over five years than a site with 5G only.
 
@@ -278,7 +280,7 @@ These answers come from the calculations and the simulator in this repository. T
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
 | **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. In uplink, a block on the 7 GHz band is received 6 dB weaker than on mid-band, although it has four times the antenna ports. | Case 2 | The 6G numerology is not standardized |
 | **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. Two devices per block need about twice the memory. | Sections 7.4, 8 and 11.7 | Bus and memory contention inside a slot |
-| **RQ5** | Yes, if sensing runs in parallel and AI jobs release the hardware within 26.8 µs. | Cases 5 and 6 | Simulation of single slots with AI load |
+| **RQ5** | Yes, if AI jobs release the hardware within 26.8 µs. In the simulator, no radio slot is then late. Sensing shares cores well only if its result may take about one slot. | Cases 5 and 6, section 11.13 | Memory and bus delays |
 | **RQ6** | A 500 µs one-way delay costs 2 slots at 30 kHz and 8 slots at 120 kHz. | Case 7 | Effect on throughput and latency |
 
 ## 2. Spectrum sharing between RATs
@@ -1338,8 +1340,8 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E2** FFT and decoder placement | Calculation only | Cases 3 and 4 |
 | **E3** 6G-A and 6G-B | Partly: 6G-A on the shared carrier next to 6G-B on the new band | `sim/multi_carrier.py`, Case 2 |
 | **E4** Inline and look-aside | Calculation only | Case 4 |
-| **E5** ISAC | Calculation only | Case 5 |
-| **E6** AI on spare capacity | Calculation only | Case 6 |
+| **E5** ISAC | Parallel is ready, serial is a calculation | `sim/edge_ai.py --experiment sense`, `guests`, Case 5 |
+| **E6** AI on spare capacity | Ready | `sim/edge_ai.py --experiment ai-rule`, `ai-limit`, `ai-evict`, `ai-load`, `ai-tdd`, `guests` |
 | **E7** Exchange delay | Fixed at two slots. Change `GRANT_DELAY` in the code to test others | Case 7 |
 | **E8** Core and bank counts | Ready | `--experiment pool`, `--cores`, `--banks` |
 | **E9** TDD and uplink | Ready | `--experiment tdd`, `uplink`, `tdd-share`, `tdd-switch` |
@@ -1464,7 +1466,7 @@ Serial    | input 9.5 | DMA 5.2 | receiver + decoding 43.5 | sensing 21.8 | L2 1
 
 **DSP pool and CM:** a full range-Doppler FFT over one slot and 8 streams takes about 27 MFLOP. Finishing it in 25 µs would need about 110 DSP cores, three times the receiver's 37. It therefore belongs on a tensor slice, not in the DSP pool. Sensing reads the same radio samples from CM as the receiver, so it needs no second copy, but the buffer can only be released when both are done.
 
-**Finding:** in parallel, sensing adds no time and could take up to 43.5 µs before it delays the slot. In series it uses most of the margin to the 100 µs target. Parallel sensing needs its own compute and memory bandwidth, so it costs area instead of time.
+**Finding:** in parallel, sensing adds no time and could take up to 43.5 µs before it delays the slot. In series it uses most of the margin to the 100 µs target. Parallel sensing needs its own compute and memory bandwidth, so it costs area instead of time. [Section 11.13](#1113-sensing-and-edge-ai) simulates how many cores this takes.
 
 ### Case 6: sharing with edge AI
 
@@ -1478,7 +1480,7 @@ Serial    | input 9.5 | DMA 5.2 | receiver + decoding 43.5 | sensing 21.8 | L2 1
 
 **DSP pool and CM:** AI gets neither. It uses GPU or tensor slices and its own external memory partition, so an AI job cannot take cores or CM banks from the radio.
 
-**Finding:** AI can share the accelerator only if its jobs can be interrupted, or are shorter than 26.8 µs. Average utilization does not show this problem, so the simulation has to track single slots.
+**Finding:** AI can share the accelerator only if its jobs can be interrupted, or are shorter than 26.8 µs. Average utilization does not show this problem, so the simulation has to track single slots. [Section 11.13](#1113-sensing-and-edge-ai) does this and confirms the limit.
 
 ### Case 7: schedulers from two vendors
 
@@ -1643,7 +1645,7 @@ python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
 python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6 to 11.9, about 14 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s tests               # 195 tests, about 6 minutes
+python3 -m unittest discover -s tests               # 209 tests, about 8 minutes
 ```
 
 **What happens in each slot**
@@ -2836,6 +2838,131 @@ Time until the result of a downlink slot of the new band is known:
 
 **Limits:** CA works in downlink only, because in uplink a device would have to divide its power. A moved burst gets a new random signal quality on the new band, and one burst can be treated as several devices there. Without beams, neighbors or control regions, a transport block can mix data of several devices, and it then waits for the late feedback as a whole. With beams, 6G data does not give way to 5G (point 2), so 5G gains less. Time to turn on the second carrier and extra control messages are not included. The 6G rules are assumed to be like 5G.
 
+### 11.13 Sensing and edge AI
+
+Cases [5](#case-5-sensing-in-parallel-or-in-series) and [6](#case-6-sharing-with-edge-ai) calculate one slot. [sim/edge_ai.py](./sim/edge_ai.py) checks them with random traffic over many slots: it adds sensing and edge AI to the pool of [section 11.4](#114-several-carriers-with-different-slot-lengths) and counts late slots. This is the answer to RQ5.
+
+```bash
+python3 sim/edge_ai.py --ai fit --ai_us 50                              # edge AI only
+python3 sim/edge_ai.py --sense 1 --sense_us 125 --cores 64 --ai fit     # sensing and edge AI
+python3 sim/edge_ai.py --experiment all --time_ms 1000                  # all tables below, about 4 minutes
+```
+
+**How it works**
+
+```mermaid
+flowchart LR
+    R["Radio work<br/>of 5G and 6G"] -- "first" --> P["Common cores"]
+    S["Sensing: radio samples<br/>of each new-band slot"] -- "second" --> P
+    A["Edge AI: always<br/>has work waiting"] -- "free cores only" --> P
+    P --> Q{"Radio needs a core<br/>that AI is using"}
+    Q -- "wait" --> W["AI job runs to its end"]
+    Q -- "evict" --> E["AI job is stopped,<br/>its work is lost"]
+    Q -- "fit" --> F["Never happens: AI jobs end<br/>before the next slot"]
+```
+
+- **A core** is a small part of an accelerator with 10 GFLOPS here, so that all numbers compare with the DSP pool. In Case 6, AI uses GPU or tensor slices and not the DSP pool.
+- **The radio** may start up to 26.8 µs late in a 125 µs slot, as in Case 6. Longer slots get more time in proportion. If the work is not ready then, its blocks fail and HARQ sends them again.
+- **Sensing** needs 27.5 MFLOP for every new-band slot (Case 5), or 22 cores on average. It runs next to the receiver, and the slot does not wait for it.
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--ai` | empty | Rule for AI jobs: `wait`, `evict` or `fit`. Empty means no AI |
+| `--ai_us` | 50 | Length of one AI job on one core |
+| `--ai_cores` | 0 | Most cores for AI. 0 means no limit |
+| `--evict_us` | 5 | Time until a stopped AI job has left its core |
+| `--sense` | 0 | 1 turns sensing on |
+| `--sense_cores` | 0 | Own cores for sensing. 0 means that it uses the common cores |
+| `--sense_us` | 43.5 | Time for sensing after the end of the slot |
+| `--slack_us` | 26.8 | Delay that the radio can take in a 125 µs slot |
+
+**Results**
+
+Average of three runs of one second with one sector, 40% 5G and 40% 6G load on the mid-band and 80% on the new band, unless a table shows something else. Latency is the 99th percentile of the new band. The mid-band latency is the same in all rows. "AI cores" is the average number of cores whose AI work was completed. "Lost" is the work of stopped jobs.
+
+*AI rule and job length, 48 cores*
+
+| AI jobs | Rule | Late radio slots | 6G new band | AI cores | Lost | Cores in use |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| None | – | 0% | 1.5 ms | 0 | 0 | 22% |
+| 25 µs | Wait | 0% | 1.5 ms | 37.3 | 0 | 100% |
+| 25 µs | Evict | 0% | 1.5 ms | 29.7 | 7.7 | 84% |
+| 25 µs | Fit | 0% | 1.5 ms | 34.8 | 0 | 95% |
+| 50 µs | Wait | **9.5%** | 4.8 ms | 36.7 | 0 | 100% |
+| 50 µs | Evict | 0% | 1.5 ms | 23.1 | 14.3 | 70% |
+| 50 µs | Fit | 0% | 1.5 ms | 31.1 | 0 | 87% |
+| 100 µs | Wait | **49.9%** | **Overload** | 38.4 | 0 | 100% |
+| 100 µs | Evict | 0% | 1.5 ms | 7.7 | 29.7 | 38% |
+| 100 µs | Fit | 0% | 1.5 ms | 23.8 | 0 | 72% |
+
+*Longest delay that the radio can take, 40 cores*
+
+| What delays the radio | Late radio slots | 6G new band |
+| :--- | ---: | ---: |
+| AI jobs of 20, 26 or 28 µs that run to the end | 0% | 1.5 ms |
+| AI jobs of 32 µs that run to the end | **6.0%** | 8.1 ms |
+| AI jobs of 40 µs that run to the end | **26.6%** | **Overload** |
+| 0, 5, 15 or 25 µs to stop an AI job | 0% | 1.5 ms |
+| 30 µs to stop an AI job | **100%** | **Overload** |
+| 5 µs to stop an AI job, but no slack for the radio | **100%** | **Overload** |
+
+*Cores that AI gets, 48 cores and jobs of 50 µs*
+
+| Load: 5G / 6G mid-band / new band | Radio uses | Evict: AI cores | Fit: AI cores |
+| :--- | ---: | ---: | ---: |
+| 10% / 10% / 10% | 4% | 44.1 | 38.2 |
+| 40% / 40% / 50% | 16% | 32.2 | 33.3 |
+| 40% / 40% / 80% | 22% | 23.1 | 31.1 |
+
+*TDD with DDDDDDDSUU on the mid-band and DDDSU on the new band, 43 cores*
+
+| AI jobs | Rule | Late radio slots | 6G new band | AI cores | Lost |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| None | – | 0% | 1.8 ms | 0 | 0 |
+| 25 µs | Wait | 0% | 1.8 ms | 33.4 | 0 |
+| 25 µs | Evict | 0% | 1.8 ms | 28.6 | 4.8 |
+| 25 µs | Fit | 0% | 1.8 ms | 27.3 | 0 |
+| 50 µs | Wait | **59.7%** | **Overload** | 33.7 | 0 |
+| 50 µs | Evict | 0% | 1.8 ms | 22.1 | 11.3 |
+| 50 µs | Fit | 0% | 1.8 ms | 19.7 | 0 |
+
+*Sensing without AI. The radio is never late in this table*
+
+| Time for sensing | Cores | Total | Late sensing results |
+| :--- | :--- | ---: | ---: |
+| 43.5 µs | 48 for the radio, 66 for sensing | 114 | 0% |
+| 43.5 µs | Common | 114 | **18.3%** |
+| 43.5 µs | Common | 124 | 0% |
+| 93.75 µs | 48 for the radio, 30 for sensing | 78 | 0% |
+| 93.75 µs | Common | 48 | **22.3%** |
+| 93.75 µs | Common | 56 | 0% |
+| 125 µs | 48 for the radio, 23 for sensing | 71 | 0% |
+| 125 µs | Common | 40 | **16.1%** |
+| 125 µs | Common | 44 | 0% |
+
+*Radio, sensing (125 µs) and AI jobs of 50 µs together on common cores*
+
+| Cores | AI rule | Late radio slots | Late sensing results | AI cores | Cores in use |
+| ---: | :--- | ---: | ---: | ---: | ---: |
+| 48 | Wait | **13.0%** | **21.3%** | 15.1 | 100% |
+| 48 | Evict | 0% | 0% | 1.6 | 71% |
+| 48 | Fit | 0% | 0% | 2.4 | 73% |
+| 64 | Wait | **45.7%** | 0% | 32.0 | 100% |
+| 64 | Evict | 0% | 0% | 20.3 | 83% |
+| 64 | Fit | 0% | 0% | 21.0 | 84% |
+
+**What this shows**
+
+- **The limit of Case 6 holds.** Up to 25 µs to stop an AI job causes no late slot, and 30 µs makes all new-band slots late. Jobs that run to the end are harmless up to 28 µs and harmful from 32 µs on.
+- **Average use hides the problem.** The radio needs only 22% of the cores, but AI jobs of 50 µs that run to the end still make 9.5% of the slots late.
+- **AI can use most of the free cores without harm.** With `fit` and jobs of 25 µs, 95% of the cores are in use and radio latency does not change.
+- **The best rule depends on the case.** Short jobs can simply run to the end. For longer ones, `fit` is better at high load without TDD, because `evict` loses the work of stopped jobs. `evict` is better at low load and with TDD, because `fit` also waits for slots that stay empty.
+- **Fast sensing does not share well.** With 43.5 µs, sensing and radio need cores at the same moment, and the radio goes first. The common pool then needs 124 cores, more than the 114 separate ones.
+- **Sensing with more time shares very well.** With one full slot (125 µs), 44 common cores replace 71 separate ones, and even the radio alone was given 48. The price is a later sensing result, and radio samples that stay in memory longer.
+- **Sensing takes the place of AI.** On 48 cores, almost nothing is left for AI. With 64 cores, AI gets about 20.
+
+**Limits:** a job for one core is the simplest form of AI work. Real accelerators run larger jobs on many cores at once, and starting or loading them takes time. AI and sensing do not slow the radio through memory or buses here, although they would on real hardware. A stopped job loses all its work. The radio, sensing and AI are assumed to run equally well on the same kind of core. The slack of 26.8 µs comes from the timing budget in Reference A and is not a measurement.
+
 ## 12. Assumptions and open points
 
 | Topic | What to know |
@@ -2851,6 +2978,7 @@ Time until the result of a downlink slot of the new band is known:
 | **Timing budget** | Design targets from the specification, not measurements. Only the arbitration step has been measured, on a laptop ([section 11.10](#1110-arbitrator-in-c)). |
 | **Power and cost** | Model outputs that depend on the assumptions in section A4. |
 | **Carrier Aggregation** | Included with `--ca` for the two 6G carriers in downlink ([section 11.12](#1112-carrier-aggregation)). The 6G rules are assumed to be like 5G. |
+| **Sensing and edge AI** | Included only in `sim/edge_ai.py` ([section 11.13](#1113-sensing-and-edge-ai)). Memory and bus delays are not. |
 | **Not covered** | Mobility, core network performance and O-RAN interfaces. |
 
 ## 13. Future improvements
@@ -2878,9 +3006,8 @@ These steps are planned and not part of the repository yet. They are listed in t
 | **2. Neighbor cells with different loads** | In section 11.11, all cells have the same load and exchange data without delay | Busy cells next to quiet ones are compared, with a delay for the common border |
 | **3. Agent for slow control** | Adapts the sharing policy to the traffic, see section 13.3 | It beats the best fixed policy on traffic it was not trained on |
 | **4. Bus and memory timing** | Finds delays inside a slot that average load hides | Section 9.2 is simulated for single slots |
-| **5. Sensing and edge AI in the simulator** | Answers RQ5 with simulation instead of calculation | AI load is added without late radio slots |
-| **6. Neural receivers** | Tests the largest unknown in the 6G cost | Their cost per block is measured on an accelerator |
-| **7. Calibration on a test system** | Turns requirements into predictions | Section 9.10 is completed with measured values |
+| **5. Neural receivers** | Tests the largest unknown in the 6G cost | Their cost per block is measured on an accelerator |
+| **6. Calibration on a test system** | Turns requirements into predictions | Section 9.10 is completed with measured values |
 
 ### 13.3 Where agents and learning fit
 
@@ -3172,7 +3299,7 @@ Until then, the 6G hardware described here is a target design rather than a stan
 ```text
 README.md         this document
 docs/             the PDF version, and the diagrams in docs/images/
-sim/              the three simulators
+sim/              the four simulators
 sim/models/       radio models that the simulators share
 cpp/              the arbitrator in C++
 tests/            tests, one file per simulator and model, and one for the C++ version
@@ -3193,11 +3320,12 @@ tools/            scripts that build the PDF, and compare and time the C++ versi
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
 | [sim/multi_carrier.py](./sim/multi_carrier.py) | Simulator for several carriers with different slot lengths, with or without TDD |
 | [sim/multi_cell.py](./sim/multi_cell.py) | Simulator for seven neighbor cells with their own arbitrators |
+| [sim/edge_ai.py](./sim/edge_ai.py) | Simulator for sensing and edge AI on the radio's cores |
 | [sim/models/uplink_power.py](./sim/models/uplink_power.py) | Uplink power model, used by both simulators |
 | [sim/models/beams.py](./sim/models/beams.py) | Beam model, used by both simulators |
 | [sim/models/neighbors.py](./sim/models/neighbors.py) | Interference from neighbor cells, used by all simulators |
 | [sim/models/control.py](./sim/models/control.py) | Control regions, used by both simulators |
-| [tests/test_mrss_sim.py](./tests/test_mrss_sim.py), [tests/test_multi_carrier.py](./tests/test_multi_carrier.py), [tests/test_uplink_power.py](./tests/test_uplink_power.py), [tests/test_beams.py](./tests/test_beams.py), [tests/test_neighbors.py](./tests/test_neighbors.py), [tests/test_control.py](./tests/test_control.py), [tests/test_multi_cell.py](./tests/test_multi_cell.py), [tests/test_combinations.py](./tests/test_combinations.py) | Tests for the simulators |
+| [tests/test_mrss_sim.py](./tests/test_mrss_sim.py), [tests/test_multi_carrier.py](./tests/test_multi_carrier.py), [tests/test_uplink_power.py](./tests/test_uplink_power.py), [tests/test_beams.py](./tests/test_beams.py), [tests/test_neighbors.py](./tests/test_neighbors.py), [tests/test_control.py](./tests/test_control.py), [tests/test_multi_cell.py](./tests/test_multi_cell.py), [tests/test_edge_ai.py](./tests/test_edge_ai.py), [tests/test_combinations.py](./tests/test_combinations.py) | Tests for the simulators |
 | [cpp/arbitrator.hpp](./cpp/arbitrator.hpp), [cpp/arbitrator.cpp](./cpp/arbitrator.cpp) | The arbitrator in C++ |
 | [cpp/main.cpp](./cpp/main.cpp) | Program that repeats or times decisions |
 | [tests/test_cpp_arbitrator.py](./tests/test_cpp_arbitrator.py) | Tests that compare the C++ version with Python |

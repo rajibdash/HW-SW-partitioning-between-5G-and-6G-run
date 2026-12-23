@@ -19,6 +19,7 @@ from pathlib import Path
 # The simulators are in another folder, so Python needs to know where to find them
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
 
+import edge_ai
 import mrss_sim
 import multi_carrier
 import multi_cell
@@ -65,6 +66,17 @@ def aggregation_options():
             yield o
 
 
+def guest_options():
+    """Combinations for edge_ai.py: every AI rule and way of sensing, with the radio's options."""
+    for o in combine(ai=("", "wait", "evict", "fit"),
+                     sense=({}, {"sense": 1}, {"sense": 1, "sense_cores": 70}),
+                     tdd=({}, {"tdd_mid": "DDDSU", "tdd_new": "DDDSU"}), slack_us=(0.0, 26.8),
+                     ai_cores=(0, 10), control=CONTROL[:2], ca=("", "fast"),
+                     pool=({}, {"pinned": 4}, {"switch_us": 2.0, "dir_switch": 1})):
+        if o["ai"] or not o["ai_cores"]:
+            yield o
+
+
 def network_options():
     """Combinations for multi_cell.py."""
     yield from combine(border=("free", "fixed", "common"), margin=(0, 27), tdd=("", "DDDSU"),
@@ -106,6 +118,23 @@ def run_carriers(options):
     return options, wrong + ["core_use"] * (not 0 < result["core_use"] <= 1)
 
 
+def run_guests(options):
+    """One short run of edge_ai.py. Guests may be late, but never use more than the pool."""
+    site = edge_ai.Edge(time_ms=30, warmup_ms=8, cores=60, piece_us=4.0, mid5=0.25, mid6=0.25,
+                        new=0.4, mid5_ul=0.15, mid6_ul=0.15, new_ul=0.2, **options)
+    result = edge_ai.simulate(site)
+    wrong = [k for k, v in result.items() if k.startswith("balance_") and v]
+    wrong += [k for k, v in result.items() if isinstance(v, float) and math.isinf(v)]
+    used = result["ai_use"] + result["ai_lost"]
+    if result["core_use"] * result["total_cores"] + used > result["total_cores"] * 1.02:
+        wrong.append("hardware")
+    if site.ai_cores and used > site.ai_cores * 1.02:
+        wrong.append("ai_cores")
+    if site.ai != "evict" and result["ai_lost"]:
+        wrong.append("ai_lost")
+    return options, wrong
+
+
 def run_network(options):
     """One short run of multi_cell.py."""
     net = multi_cell.Network(slots=200, warmup=40, cores=20, banks=26, load=0.35, ul_load=0.2,
@@ -141,6 +170,10 @@ class CombinationTest(unittest.TestCase):
     def test_carrier_aggregation(self):
         """CA rule, feedback, TDD, uplink power, beams, neighbors, control regions and pools."""
         self.check(run_carriers, aggregation_options(), 432)
+
+    def test_guests(self):
+        """AI rule, sensing, TDD, slack, AI limit, control regions, CA and pool rules."""
+        self.check(run_guests, guest_options(), 1008)
 
     def test_several_cells(self):
         """Border rule, margin, TDD, beams and traffic mix."""

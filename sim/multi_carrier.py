@@ -215,6 +215,8 @@ class Pool:
     together with the carriers they may serve.
     """
 
+    slack = 0.0                # extra time for radio work, as a part of the slot
+
     def __init__(self, groups, piece_us, switch_us):
         """groups: list of (number of cores, set of carrier names)."""
         self.free = [{None: count} for count, _ in groups]     # program -> free cores
@@ -239,20 +241,32 @@ class Pool:
         event, first free the cores, then start as many pieces as possible.
         """
         while True:
-            times = [heap[0][0] for heap in (self.coming, self.busy) if heap]
+            times = self._events()
             if not times or min(times) > until:
                 break
             self.now = min(times)
-            while self.busy and self.busy[0][0] <= self.now + 1e-9:
-                _, _, group, count, job = heapq.heappop(self.busy)
-                self.free[group][job.program] = self.free[group].get(job.program, 0) + count
-                self.used -= count
-                job.running -= count
+            self._finish()
             while self.coming and self.coming[0][0] <= self.now + 1e-9:
                 _, order, job = heapq.heappop(self.coming)
-                heapq.heappush(self.ready, (job.deadline, order, job))
+                heapq.heappush(self.ready, (self._rank(job), order, job))
             self._start()
         self.now = until
+
+    def _events(self):
+        """Times of the next events, one for each kind."""
+        return [heap[0][0] for heap in (self.coming, self.busy) if heap]
+
+    def _finish(self):
+        """Free the cores whose piece ends now."""
+        while self.busy and self.busy[0][0] <= self.now + 1e-9:
+            _, _, group, count, job = heapq.heappop(self.busy)
+            self.free[group][job.program] = self.free[group].get(job.program, 0) + count
+            self.used -= count
+            job.running -= count
+
+    def _rank(self, job):
+        """Place of a job in the queue. The smallest value goes first."""
+        return job.deadline
 
     def _start(self):
         """Start waiting pieces on free cores, in the order of the deadlines.
@@ -709,6 +723,11 @@ class Cell:
         """Create the DSP job for the blocks of one RAT and give it to the pool."""
         kind = self.frame.kind(slot)
         release, deadline = self.frame.window(slot)
+        # The plan uses the normal window. Extra time only helps if something delays the work.
+        if self.frame.before(slot):
+            release -= self.pool.slack * self.radio.slot_us
+        else:
+            deadline += self.pool.slack * self.radio.slot_us
         program = (self.name, r, kind.uplink and bool(self.site.dir_switch))
         job = Job(deadline, program, self.name,
                   self.planner.pieces(self.name, blocks, kind) if release >= 0 else 0)
@@ -757,7 +776,7 @@ def groups_of(site, names):
     return [(site.pinned, {min(names, key=lambda n: CARRIERS[n].slot_us)}), everyone]
 
 
-def simulate(site, arrivals=None):
+def simulate(site, arrivals=None, make_pool=None):
     """Run one simulation and return a dict of results.
 
     Why ticks of 125 us: this is the shortest slot, so every slot of every carrier starts at
@@ -769,6 +788,8 @@ def simulate(site, arrivals=None):
 
     arrivals: optional {(carrier, slot): (blocks, blocks)} that replaces random traffic. With a
     TDD pattern, two more numbers can follow for uplink.
+    make_pool: optional function (site, groups, planner) that returns another kind of pool, which
+    edge_ai.py uses to run sensing and AI on the same hardware.
     """
     names = site.carriers.split(",")
     if not names[0] or set(names) - set(CARRIERS) or len(set(names)) != len(names):
@@ -790,7 +811,8 @@ def simulate(site, arrivals=None):
     check_control((site.ctrl5, site.ctrl6), site.ctrl_overlap, site.ctrl_cce)
     groups = groups_of(site, names)
     planner = Planner(site, names, groups)
-    pool = Pool(groups, site.piece_us, site.switch_us)
+    pool = (make_pool(site, groups, planner) if make_pool else
+            Pool(groups, site.piece_us, site.switch_us))
     cells = [Cell(site, name, sector, planner, pool)
              for name in names for sector in range(site.sectors)]
     if site.ca:
