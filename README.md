@@ -1743,6 +1743,15 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | [rrm-sharing-5g-6g.svg](./rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
 | [sim/test_mrss_sim.py](./sim/test_mrss_sim.py) | Tests for the simulator |
+| [tools/build_pdf.py](./tools/build_pdf.py) | Builds the PDF from this README |
+
+**Update the PDF** after every change to this README. This needs Google Chrome, Chromium or Edge, and an internet connection for the diagrams:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install --only-binary :all: markdown pymupdf
+.venv/bin/python tools/build_pdf.py
+```
 
 The PDF replaces three earlier documents: specification v3, specification v4 and the NVIDIA and Huawei comparison. Their content is now in section 9.3 and References A and B. The original pages remain in the Git history.
 

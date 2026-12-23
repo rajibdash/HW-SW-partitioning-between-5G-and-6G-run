@@ -69,3 +69,4 @@ Testing/
 
 # Python
 __pycache__/
+.venv/
