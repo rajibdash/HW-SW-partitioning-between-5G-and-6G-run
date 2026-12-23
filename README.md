@@ -4,6 +4,7 @@
 
 - [Overview](#overview)
 - [MRSS Arbitrator](#mrss-arbitrator)
+  - [Multi-vendor split](#multi-vendor-split)
 - [Architectural trade-offs](#architectural-trade-offs)
   - [DU / baseband](#du--baseband)
   - [Radio unit and RF front end](#radio-unit-and-rf-front-end)
@@ -37,9 +38,20 @@ networks, modern RAN architectures partition resources dynamically across three 
 
 The anchor __MRSS Arbitrator__ which can split radio resources between 5G and 6G which sits in 6G RAN SW.
 
-multi-vendor split.
-
 3GPP is considering MRSS as a key mechanism for 5G-6G coexistence, mainly because spectrum below 7 GHz is scarce. Experience with 4G/5G dynamic spectrum sharing (DSS) showed that sharing has a cost: signalling overhead, control-channel bottlenecks and neighbour-cell interference. The open question for MRSS is therefore how efficiently the two technologies can coexist, more than whether they can [[1]](#references).
+
+### Multi-vendor split
+
+A multi-vendor split means that the 5G and 6G systems sharing the spectrum come from different vendors. This is harder than a single-vendor setup because the arbitrator has to divide resources between two separate schedulers. Those schedulers need a common view of which resources can be shared and which are reserved, and they need to coordinate on a millisecond timescale [[1]](#references).
+
+| Option | How it works | Main consequence |
+| :--- | :--- | :--- |
+| **Single-vendor MRSS** | One vendor supplies both the 5G and 6G baseband, so coordination stays inside its software | Closest integration, but can tie the operator to its 5G vendor |
+| **Inter-vendor MRSS** | 5G and 6G basebands from different vendors share the same spectrum, and possibly the same radio unit | Needs a new standard interface between the schedulers, and may perform worse than a single-vendor setup |
+| **Radio and baseband from different vendors** | Open fronthaul connects one vendor's radio unit to another vendor's baseband | Already used in 5G, but does not by itself coordinate two vendors' schedulers |
+| **New vendor in a new band** | The new vendor brings its own 6G radio and baseband | No sharing with 5G is needed, but the existing 5G hardware is not reused |
+
+Industry views differ. NTT Docomo wants operators to be free to choose inter-vendor MRSS, and has asked how to reduce its performance gap. Nokia would prefer to avoid a new interface because of the cost of standardizing, testing and integrating it. Ericsson says that sharing one radio unit between separate 5G and 6G systems would be complex in practice [[7]](#references).
 
 ## Architectural trade-offs
 
@@ -354,6 +366,7 @@ The [full specification](#full-specification) above combines both versions.
 4. D. López-Pérez et al., [Capacity and Power Consumption of Multi-Layer 6G Networks Using the Upper Mid-Band](https://arxiv.org/abs/2411.09660), arXiv, 2024.
 5. NVIDIA, [AI-RAN: 5G and 6G Solutions](https://www.nvidia.com/en-us/industries/telecommunications/ai-ran/).
 6. 3GPP, [Release 21](https://www.3gpp.org/specifications-technologies/releases/release-21).
+7. Light Reading, [6G is shaping up to be a big multivendor letdown](https://www.lightreading.com/6g/6g-is-shaping-up-to-be-a-big-multivendor-letdown), 2026.
 
 ## License
 
