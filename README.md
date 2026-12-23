@@ -9,10 +9,11 @@ This document supports research on **hardware/software (HW/SW) co-design for bas
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-reference-calculation) |
+| Run the simulator | [Section 11.3](#113-slot-by-slot-simulator) |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | Look up power, cost or chip data | References A and B |
 
-**Status:** this repository holds documentation and two small analytic scripts (section 11). It has no simulator, and none of the numbers are measurements.
+**Status:** this repository holds documentation, two small analytic scripts and a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator. None of the numbers are measurements.
 
 ## Contents
 
@@ -587,26 +588,26 @@ The benefit of pooling DSP cores and CM is only available in the first option.
 | Reaction time | A new burst is served within 2 slots of its demand report |
 | Faults | Each fault in section 8.7 ends in the listed state |
 
-The script in section 11.2 passed 200,000 random input combinations for fixed signals, limits and work conservation. The other tests need a simulator.
+The script in section 11.2 passed 200,000 random input combinations for fixed signals, limits and work conservation. The [simulator](#113-slot-by-slot-simulator) adds tests for overlap, guaranteed shares and reaction time. The fault tests are not implemented yet.
 
 ### 8.10 Complex conditions
 
-The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 covers them.
+The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or the simulator in section 11.3 covers them.
 
 **Radio resources**
 
-| Condition | Why it is hard | Proposed handling | In script |
+| Condition | Why it is hard | Proposed handling | Covered |
 | :--- | :--- | :--- | :---: |
-| **HARQ retransmissions** | They have deadlines and may collide with new traffic | Count them as priority demand | Partly |
+| **HARQ retransmissions** | They have deadlines and may collide with new traffic | Count them as priority demand | Simulator |
 | **Control region overlap** | 5G and 6G control messages compete for the same symbols | Start with separate regions, then test partial and full overlap | No |
 | **Synchronization and reference signals** | Fixed positions cut holes in the other RAT's data | Keep a map per slot, and let data avoid those positions | Block count only |
 | **Random access and paging** | Must stay available even with no traffic | Fixed resources for each RAT | Block count only |
-| **IoT carriers** | Long-lived devices that cannot be moved | Reserve only while active, plus their reference signals | Yes |
+| **IoT carriers** | Long-lived devices that cannot be moved | Reserve only while active, plus their reference signals | Script |
 | **Very short transmissions** | Low-latency traffic cannot wait two slots | Small standing reserve, or interrupt data already scheduled | No |
 
 **Duplex, beams and interference**
 
-| Condition | Why it is hard | Proposed handling | In script |
+| Condition | Why it is hard | Proposed handling | Covered |
 | :--- | :--- | :--- | :---: |
 | **TDD pattern** | 5G and 6G must send and receive at the same time | One common pattern, with separate decisions for downlink and uplink slots | No |
 | **Uplink grants** | Users need the grant several slots ahead | Longer lead time for uplink than for downlink | No |
@@ -617,25 +618,25 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 
 **Compute and memory**
 
-| Condition | Why it is hard | Proposed handling | In script |
+| Condition | Why it is hard | Proposed handling | Covered |
 | :--- | :--- | :--- | :---: |
-| **Unequal cost per block** | 6G receivers may need more work than 5G | Separate core and CM cost for each RAT | No |
-| **Whole cores and banks** | Rounding can exceed the pool | Keep one core, and one bank per half, in reserve | Yes |
+| **Unequal cost per block** | 6G receivers may need more work than 5G | Separate core and CM cost for each RAT | Simulator |
+| **Whole cores and banks** | Rounding can exceed the pool | Keep one core, and one bank per half, in reserve | Both |
 | **Different slot lengths** | A 125 µs RAT cannot wait for a 500 µs task | Pinned cores and tasks cut into pieces | No |
 | **Several carriers** | Each carrier has its own arbitrator, but the pool is shared | A higher-level step divides the pool between carriers first | No |
 | **CM and bus contention** | Average load looks fine while a burst causes a miss | Limit bandwidth per RAT and simulate single slots | No |
-| **Heat or core loss** | The pool shrinks during operation | Protect state from section 8.7 | Yes |
+| **Heat or core loss** | The pool shrinks during operation | Protect state from section 8.7 | Script (smaller pool) |
 
 **Control quality**
 
-| Condition | Why it is hard | Proposed handling | In script |
+| Condition | Why it is hard | Proposed handling | Covered |
 | :--- | :--- | :--- | :---: |
-| **Old information** | Demand changes during the two-slot delay | Forecast from recent slots, and correct the error in the next one | No |
+| **Old information** | Demand changes during the two-slot delay | Forecast from recent slots, and correct the error in the next one | Simulator (delay only) |
 | **Unstable split** | Fast swings waste cores and confuse link adaptation | Limit the change per slot unless there is priority traffic | No |
 | **Fairness over time** | A fair slot does not mean a fair second | Track a running balance and adjust the 6G weight | No |
 | **Gaming** | A scheduler can ask for more than it needs | Compare requests with actual use and lower the trusted demand | No |
 
-**Suggested order for simulation:** start with the script. Then add HARQ and separate cost per RAT, then TDD and uplink, then several carriers, and finally beams and neighbor cells.
+**Suggested order for simulation:** the simulator already covers HARQ and separate cost per RAT. Next, add TDD and uplink, then several carriers, and finally beams and neighbor cells.
 
 ## 9. Simulation plan
 
@@ -731,13 +732,14 @@ No single tool covers the whole problem, so combine levels and pass results betw
 | Level | Tool | Use it for |
 | :--- | :--- | :--- |
 | Analytic | [Section 11](#11-reference-calculation) | First sizing and sanity checks |
+| Slot | [MRSS simulator](#113-slot-by-slot-simulator) | Arbitration, HARQ, DSP pool and CM limits |
 | Link | [Sionna](https://nvlabs.github.io/sionna/) | Error rates and receiver algorithms |
 | Network | [ns-3 5G-LENA](https://5g-lena.cttc.es/) | Traffic, scheduling and per-slot load |
 | Protocol stack | [OpenAirInterface](https://openairinterface.org/) | Real 5G software and task timing |
 | Architecture | [gem5](https://www.gem5.org/) | Cores, caches and memory |
 | System | [SystemC](https://systemc.org/) | Accelerators, buses and HW/SW partitioning |
 
-A practical order is: analytic model, then 5G-LENA traffic traces, then a SystemC or gem5 model of the platform, with OpenAirInterface timings used for calibration.
+A practical order is: analytic model, then the MRSS simulator, then 5G-LENA traffic traces, then a SystemC or gem5 model of the platform, with OpenAirInterface timings used for calibration.
 
 ## 10. Illustrative cases
 
@@ -883,7 +885,7 @@ Serial    | input 9.5 | DMA 5.2 | receiver + decoding 43.5 | sensing 21.8 | L2 1
 
 ## 11. Reference calculation
 
-Both scripts need only standard Python.
+All code here needs only standard Python.
 
 ### 11.1 Workload, DSP cores and CM
 
@@ -982,6 +984,87 @@ if __name__ == "__main__":
     for name, case in CASES.items():
         print(f"{name:20s}", arbitrate(**case))
 ```
+
+### 11.3 Slot-by-slot simulator
+
+[sim/mrss_sim.py](./sim/mrss_sim.py) runs the arbitrator over thousands of slots with random traffic. It adds what the script in 11.2 leaves out: queues, the two-slot decision delay, HARQ, and separate DSP and CM costs for 5G and 6G.
+
+```bash
+python3 sim/mrss_sim.py                             # one run
+python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
+python3 sim/mrss_sim.py --experiment all            # all tables below, about 40 s
+python3 sim/mrss_sim.py --experiment cost --csv out.csv
+python3 -m unittest discover -s sim                 # 15 tests, under 10 s
+```
+
+**What happens in each slot**
+
+1. HARQ results from two slots ago arrive. Failed blocks wait for retransmission, and are lost after four attempts.
+2. New traffic joins the 5G and 6G queues.
+3. Both RATs send, using the split decided two slots ago. Retransmissions go first.
+4. The arbitrator reads the demand and decides the split for two slots ahead, within the DSP core and CM bank limits.
+
+**Main settings**
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--policy` | P1 | P1 shared pool, P2 static core split, P3 separate pools |
+| `--load5`, `--load6` | 0.4 | New traffic as a share of the carrier |
+| `--cost5`, `--cost6` | 1.0 | DSP cost per block, relative to section 5 |
+| `--cm5`, `--cm6` | 1.0 | CM cost per block, relative to section 7.4 |
+| `--cores`, `--banks` | 11 | DSP cores, and CM banks per buffer half |
+| `--bler`, `--harq_gain` | 0.1 | First error rate, and its multiplier for each retransmission |
+| `--jitter`, `--headroom` | 0 | Random variation of the DSP load, and the margin planned for it |
+
+**Results**
+
+Average of five runs of 5 seconds each, at 80% total load with 10% first-transmission errors, unless stated. Latency is the 99th percentile from arrival to successful decoding. The shortest possible value is 2 ms. "Overload" means the traffic does not fit, so queues keep growing.
+
+*Shared or separate DSP pools (RQ1):*
+
+| 6G share of traffic | P1: 11 shared cores (5G / 6G) | P2: 6 + 5 cores (5G / 6G) | P3: 10 + 10 cores (5G / 6G) |
+| ---: | ---: | ---: | ---: |
+| 10% | 7.4 / 4.0 ms | **5G overload** / 4.0 ms | 7.4 / 4.0 ms |
+| 50% | 7.7 / 7.7 ms | 8.7 / 10.3 ms | 7.7 / 7.7 ms |
+| 90% | 4.0 / 7.3 ms | 4.1 ms / **6G overload** | 4.0 / 7.3 ms |
+
+*DSP cost of 6G, with equal traffic and 5G cost 1.0:*
+
+| 6G cost per block | 11 cores (5G / 6G) | Average cores used |
+| ---: | ---: | ---: |
+| 1.0 | 7.7 / 7.7 ms | 9.5 |
+| 1.25 | 7.8 / 8.1 ms | 10.4 |
+| 1.5 | 8.2 / 102.3 ms | 11.0 |
+| 1.75 and above | **Overload** | 11.0 |
+
+At a cost of 1.5, 12 cores bring 6G back to 8.5 ms, and 10 cores are overloaded.
+
+*HARQ:*
+
+| First error rate | Latency (5G / 6G) | 6G blocks that are retransmissions | Peak HARQ memory |
+| ---: | ---: | ---: | ---: |
+| 0% | 4.3 / 4.4 ms | 0% | 0 MB |
+| 10% | 7.7 / 7.7 ms | 9.2% | 1.0 MB |
+| 20% | 46.7 / 82.7 ms | 17.0% | 1.4 MB |
+| 30% | **Overload** | 23.6% | 1.6 MB |
+
+*DSP load that varies by 5%, with 13 cores:*
+
+| Planned headroom | Late slots (5G / 6G) | Latency (5G / 6G) |
+| ---: | ---: | ---: |
+| 0% | 24.4% / 7.5% | **5G overload** / 53.3 ms |
+| 5% | 0.56% / 5.4% | 9.7 / 13.5 ms |
+| 10% | 0.05% / 0.06% | 7.7 / 7.7 ms |
+| 15% | 0% / 0% | 7.7 / 7.7 ms |
+
+**What this shows**
+
+- **A shared pool of 11 cores performs like two separate pools of 10.** This confirms Case 1 with queues and HARQ included.
+- **A static split fails when traffic is uneven.** One RAT is overloaded while cores of the other stay idle.
+- **The 6G compute cost matters most.** At 80% load, 11 cores are enough only while a 6G block costs less than about 1.5 times a 5G block.
+- **Plan for variation.** About 10% headroom is needed if the DSP load varies by 5%.
+
+**Limits of the simulator:** one carrier, one direction, one cell. It has no users, beams, TDD pattern, control channel limits or link adaptation. The error rate is fixed instead of coming from a radio channel. Switching cores between RATs is free, which favors P1. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
 
 ## 12. Assumptions and open points
 
