@@ -9,6 +9,8 @@ diagrams, and two Python packages:
   .venv/bin/python tools/build_pdf.py
 
 Set the CHROME environment variable if the browser is not found.
+
+Author: Rajib Dash
 """
 import argparse
 import html
@@ -24,16 +26,18 @@ try:
     import markdown
     import pymupdf
 except ImportError as error:
-    sys.exit(f"Missing package: {error.name}. Run: pip install --only-binary :all: markdown pymupdf")
+    sys.exit(f"Missing package: {error.name}. "
+             "Run: pip install --only-binary :all: markdown pymupdf")
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "5G_vs_6G_Hardware_Partitioning_Combined.pdf"
 REPO = "https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/"
+AUTHOR = "Rajib Dash"
 TITLE = "Hardware partitioning between 5G vs 6G run on real deployment"
 COVER = f"""<div class="cover"><h1>{TITLE}</h1>
 <p>Hardware/software co-design for baseband systems that run more than one radio access technology</p>
 <p>Site partition and rollout, MRSS arbitrator design, simulator results and reference data</p>
-<p class="note">Rajib Dash · December 2026<br>
+<p class="note">{AUTHOR} · December 2026<br>
 Figures are model results or design targets unless a trial is cited.</p></div>"""
 
 # Main sections start on a new page, except the ones that begin with these words
@@ -96,6 +100,11 @@ for (const e of document.querySelectorAll(".mermaid"))
 
 
 def find_browser():
+    """Path of an installed browser that can print to PDF.
+
+    Why: Chrome, Chromium and Edge have different names and folders on each system. The CHROME
+    environment variable is tried first. Stops with a clear message if nothing is found.
+    """
     names = [os.environ.get("CHROME"), "google-chrome", "google-chrome-stable", "chromium",
              "chromium-browser", "chrome", "msedge",
              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -111,12 +120,21 @@ def find_browser():
 
 
 def slug(text, _separator="-"):
-    """Same heading ids as GitHub, so that the links in the README work."""
+    """Heading text to anchor id, with the same rule as GitHub.
+
+    The links inside the README, such as #112-mrss-arbitrator, then also work in the PDF.
+    Python-Markdown passes a separator, which is not needed here.
+    """
     return re.sub(r"[^\w\- ]", "", text.lower()).replace(" ", "-")
 
 
 def to_html(text):
-    """Convert the README to HTML. Returns the body and its (level, id, title) headings."""
+    """Convert the README to HTML. Returns the body and its (level, id, title) headings.
+
+    Why changes are needed: GitHub shows some things that a PDF cannot, such as collapsed parts
+    and relative links, and its Markdown rules are a little more relaxed.
+    How: small text replacements first, then Python-Markdown. Each step is explained below.
+    """
     # The PDF has its own cover and contents
     text = text.split("\n", 1)[1]
     start, end = text.index("## Contents"), text.index("## 1. ")
@@ -142,6 +160,11 @@ def to_html(text):
 
 
 def render(body, heads, pages, browser, folder):
+    """Print the complete document with the browser and return it as an open PDF.
+
+    pages gives the page number of each heading for the table of contents. It is empty in the
+    first pass, where "000" keeps the space free.
+    """
     toc = "".join(f'<a class="l{level}" href="#{anchor}"><span>{html.escape(title)}</span><i></i>'
                   f'<span>{pages.get(anchor, "000")}</span></a>' for level, anchor, title in heads)
     page = (f'<!doctype html><meta charset="utf-8"><title>{TITLE}</title><style>{CSS}</style>'
@@ -159,8 +182,14 @@ def render(body, heads, pages, browser, folder):
 
 
 def find_headings(doc, heads):
-    """Page number of every heading, found by its text and font size."""
+    """Page number of every heading, found by its text and font size.
+
+    Why: the browser decides where pages break, so the numbers are only known afterwards.
+    How: headings are searched in order, starting at the page of the one before. A long
+    heading can use two lines, so it is enough that a line is the start of the title.
+    """
     def lines(page, size):
+        """Text of all lines on a page that have about this font size, without spaces."""
         for block in page.get_text("dict")["blocks"]:
             for line in block.get("lines", []):
                 if abs(line["spans"][0]["size"] - size) < 1.2:
@@ -181,7 +210,10 @@ def find_headings(doc, heads):
 
 
 def finish(doc, heads, pages):
-    """Add running titles, page numbers and bookmarks."""
+    """Add running titles, page numbers, bookmarks and the document properties.
+
+    This is done after printing, because the browser cannot show the section name on a page.
+    """
     starts = {pages[anchor]: title for level, anchor, title in heads if level == 2}
     style, section = dict(fontsize=7.5, color=(.4, .45, .5)), ""
     for n, page in enumerate(doc, 1):
@@ -195,10 +227,15 @@ def finish(doc, heads, pages):
         if section:
             page.insert_text((45, 30), section, **style)
     doc.set_toc([[level - 1, title, pages[anchor]] for level, anchor, title in heads])
-    doc.set_metadata({"title": TITLE})
+    doc.set_metadata({"title": TITLE, "author": AUTHOR})
 
 
 def main():
+    """Build the PDF in two passes and save it only if all checks succeed.
+
+    The first pass finds the page numbers, the second prints them in the contents. If a check
+    fails, the script stops before saving, so the existing PDF stays as it is.
+    """
     parser = argparse.ArgumentParser(description="Build the PDF version of README.md.")
     parser.add_argument("-o", "--output", type=Path, default=OUTPUT, help="PDF file to write")
     output, browser = parser.parse_args().output, find_browser()

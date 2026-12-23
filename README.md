@@ -1,5 +1,7 @@
 # Hardware partitioning between 5G Vs 6G run on real deployment
 
+**Author:** Rajib Dash
+
 This document explains how the hardware of a mobile site can be divided between 5G and 6G when both run on it: antennas, radio units, DSP cores, memory, accelerators and power. It covers what each system gets, who decides, how the split changes as 6G traffic grows, and how to roll it out.
 
 It also supports research on **hardware/software (HW/SW) co-design for baseband systems that run more than one radio access technology (RAT)**, with RAT workloads, a hardware model, worked cases and a simulator.
@@ -162,7 +164,7 @@ These answers come from the calculations and the simulator in this repository. T
 
 | ID | Answer so far | Based on | Still open |
 | :--- | :--- | :--- | :--- |
-| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. For separate carriers, sharing helps only if their busy hours differ. | Simulator, Cases 1 and 9 | Real 6G cost per block, real switching time |
+| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. For separate carriers, sharing helps only if their busy hours differ. With TDD, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Simulator, Cases 1 and 9 | Real 6G cost per block, real switching time |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
 | **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. | Case 2 | The 6G numerology is not standardized |
 | **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. | Sections 7.4 and 8 | Bus and memory contention inside a slot |
@@ -817,8 +819,8 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 
 | Condition | Why it is hard | Proposed handling | Covered |
 | :--- | :--- | :--- | :---: |
-| **TDD pattern** | 5G and 6G must send and receive at the same time | One common pattern, with separate decisions for downlink and uplink slots | No |
-| **Uplink grants** | Users need the grant several slots ahead | Longer lead time for uplink than for downlink | No |
+| **TDD pattern** | 5G and 6G must send and receive at the same time | One common pattern, with separate decisions for downlink and uplink slots | Simulator |
+| **Uplink grants** | Users need the grant several slots ahead | Longer lead time for uplink than for downlink | Simulator |
 | **Uplink power** | Devices near the cell edge cannot use wide allocations | Limit block count per user and give edge users the better blocks | No |
 | **Massive MIMO beams** | Both RATs share antennas and transmit power | Split power along with blocks, and test joint beams later | No |
 | **Users sharing the same blocks** | More layers raise the DSP load for the same blocks | Use the cost per block and layer, not blocks alone | No |
@@ -845,7 +847,7 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Fairness over time** | A fair slot does not mean a fair second | Track a running balance and adjust the 6G weight | No |
 | **Gaming** | A scheduler can ask for more than it needs | Compare requests with actual use and lower the trusted demand | No |
 
-**Suggested order for simulation:** the simulator already covers HARQ and separate cost per RAT. Next, add TDD and uplink, then several carriers, and finally beams and neighbor cells.
+**Suggested order for simulation:** the simulator already covers HARQ, separate cost per RAT, TDD and uplink. Next, add several carriers, then uplink power, and finally beams and neighbor cells.
 
 ### 8.11 How RRM is shared between the 5G and 6G schedulers
 
@@ -975,6 +977,9 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | Partition scenario | P1 | P1 to P4 |
 | DSP cores per MRSS carrier | 11 | 6 to 20 |
 | Core switching time | 0 µs | 0 to 100 µs |
+| TDD pattern | DDDSU | DDDSU, DDSUU, DDDDDDDSUU |
+| Uplink load | 40% per RAT | 0% to 45% per RAT |
+| Device preparation time | 2 slots | 1 to 4 slots |
 | CM per MRSS carrier | 24 banks of 256 KB | 12 to 48 banks |
 | Soft value width | 8 bits | 4 to 8 bits |
 | Acceleration model | Inline | Inline, look-aside |
@@ -1005,6 +1010,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E6** | P4 with different AI loads and preemption times | RQ5 |
 | **E7** | Scheduler exchange delay from 0 to 500 µs | RQ6 |
 | **E8** | DSP core and CM bank counts, with the arbitrator from section 8 | RQ1, RQ4 |
+| **E9** | TDD patterns and uplink load, with equal and opposite traffic | RQ1 |
 
 ### 9.7 Tools
 
@@ -1051,6 +1057,7 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E6** AI on spare capacity | Calculation only | Case 6 |
 | **E7** Exchange delay | Fixed at two slots. Change `GRANT_DELAY` in the code to test others | Case 7 |
 | **E8** Core and bank counts | Ready | `--experiment pool`, `--cores`, `--banks` |
+| **E9** TDD and uplink | Ready | `--experiment tdd`, `uplink`, `tdd-share`, `tdd-switch` |
 
 ### 9.10 Calibration and validation
 
@@ -1102,7 +1109,7 @@ P1 needs about 4.7 MB of CM in total. P3 needs about 9.5 MB, because each side m
 
 **Finding:** P1 handles every split with 95 GFLOPS. P3 also does, but needs 190 GFLOPS and is never more than half used. P2 fails as soon as the load moves away from 50/50.
 
-**Simulated:** the [simulator](#113-slot-by-slot-simulator) adds queues, HARQ and the time lost when a core moves. P1 keeps its advantage while a move costs up to about 50 µs of the 128 µs window.
+**Simulated:** the [simulator](#113-slot-by-slot-simulator) adds queues, HARQ and the time lost when a core moves. P1 keeps its advantage while a move costs up to about 50 µs of the 128 µs window. With TDD and opposite traffic in downlink and uplink, the limit is only about 10 µs.
 
 ### Case 2: short or long slot
 
@@ -1330,14 +1337,15 @@ if __name__ == "__main__":
 
 ### 11.3 Slot-by-slot simulator
 
-[sim/mrss_sim.py](./sim/mrss_sim.py) runs the arbitrator over thousands of slots with random traffic. It adds what the script in 11.2 leaves out: queues, the two-slot decision delay, HARQ, separate DSP and CM costs for 5G and 6G, and the time lost when a DSP core moves between RATs.
+[sim/mrss_sim.py](./sim/mrss_sim.py) runs the arbitrator over thousands of slots with random traffic. It adds what the script in 11.2 leaves out: queues, the two-slot decision delay, HARQ, separate DSP and CM costs for 5G and 6G, the time lost when a DSP core moves between RATs, and TDD with separate downlink and uplink.
 
 ```bash
 python3 sim/mrss_sim.py                             # one run
 python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
-python3 sim/mrss_sim.py --experiment all            # all tables below, about 1 minute
+python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
+python3 sim/mrss_sim.py --experiment all            # all tables below, about 2 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s sim                 # 19 tests, under 20 s
+python3 -m unittest discover -s sim                 # 30 tests, about 30 s
 ```
 
 **What happens in each slot**
@@ -1346,6 +1354,31 @@ python3 -m unittest discover -s sim                 # 19 tests, under 20 s
 2. New traffic joins the 5G and 6G queues.
 3. Both RATs send, using the split decided two slots ago. Retransmissions go first.
 4. The arbitrator reads the demand and decides the split for two slots ahead, within the DSP core and CM bank limits.
+
+**TDD and uplink**
+
+Without `--tdd`, every slot is the same and only one direction is simulated. With a pattern such as `DDDSU`, 5G and 6G follow the same pattern, and the arbitrator splits downlink and uplink slots separately.
+
+| Topic | How it is modelled |
+| :--- | :--- |
+| **D, S and U slots** | D is downlink and U is uplink. S carries downlink data in 6 of its 14 symbols. |
+| **Downlink decision** | Two slots ahead, as before |
+| **Uplink demand** | The base station knows it only after the device has sent a buffer report in a U slot |
+| **Uplink decision** | The grant is sent in the last downlink slot that leaves the device `--ul_prep` slots. It is decided one slot earlier. |
+| **HARQ feedback** | For downlink, it waits for the next U slot. Uplink is decoded in the base station after two slots. |
+| **DSP cost of downlink** | Precoding 14 symbols and computing the weights takes 11.74 + 0.42 = 12.16 MFLOP per slot, the same as the uplink receiver in [section 5.1](#51-worked-example). The default factor is therefore 1.0. |
+| **CM cost of downlink** | No soft values are stored, so a downlink block needs about half the CM |
+
+Example for `DDDSU`:
+
+```text
+ slot           0    1    2    3    4    5    6    7    8    9   10   11
+ pattern        D    D    D    S    U    D    D    D    S    U    D    D
+
+ downlink data  arrive/decide  -> send in 2 -> decoded in 4                    = 4 slots  (2.0 ms)
+ uplink data    arrive .......... report in 4 .. decide in 6, grant in 7,
+                                  send in 9 -> decoded in 11                   = 11 slots (5.5 ms)
+```
 
 **All settings**
 
@@ -1358,6 +1391,10 @@ python3 -m unittest discover -s sim                 # 19 tests, under 20 s
 | `--cores`, `--banks` | 11 | DSP cores, and CM banks per buffer half |
 | `--bler`, `--harq_gain` | 0.1 | First error rate, and its multiplier for each retransmission |
 | `--switch_us` | 0 | Time a DSP core loses when it moves to the other RAT, out of its 128 µs window per slot |
+| `--tdd` | empty | Slot pattern, such as `DDDSU` |
+| `--ul5`, `--ul6` | 0.4 | New uplink traffic as a share of the uplink slots. With a pattern, `--load5` and `--load6` are shares of the downlink. |
+| `--ul_prep` | 2 | Slots a device needs between the grant and sending |
+| `--dl_cost`, `--dl_cm` | 1.0, 0.5 | DSP and CM cost of a downlink block, relative to uplink |
 | `--jitter`, `--headroom` | 0 | Random variation of the DSP load, and the margin planned for it |
 | `--burst` | 40 | Mean size of one burst, in resource blocks |
 | `--weight6` | 0.5 | Share of the shared blocks guaranteed to 6G |
@@ -1366,7 +1403,7 @@ python3 -m unittest discover -s sim                 # 19 tests, under 20 s
 | `--tb_rb` | 32 | Largest transport block, in resource blocks |
 | `--slots`, `--warmup` | 10,000, 500 | Run length in 500 µs slots, and slots left out of the statistics |
 | `--seed`, `--seeds` | 1, 5 | First random seed, and number of runs to average |
-| `--experiment` | – | `share`, `cost`, `pool`, `harq`, `jitter`, `switch`, `switch-stress` or `all` |
+| `--experiment` | – | `share`, `cost`, `pool`, `harq`, `jitter`, `switch`, `switch-stress`, `tdd`, `uplink`, `tdd-share`, `tdd-switch` or `all` |
 | `--csv` | – | File for all results and settings |
 
 With P3, `--cores` and `--banks` are the size of each RAT's own pool.
@@ -1383,6 +1420,8 @@ With P3, `--cores` and `--banks` are the size of each RAT's own pool.
 | `moves/slot` | Average number of cores that change RAT per slot |
 | `HARQ MB` | Largest memory needed for soft values of failed blocks |
 | `overload` | Yes if less than 98% of the traffic is delivered |
+
+With `--tdd`, these columns are for downlink, and four more show the uplink (`UL`). `HARQ MB` then counts uplink only, because downlink soft values are stored in the device.
 
 The CSV file also holds the mean latency, lost blocks, CM banks used and queue length.
 
@@ -1450,15 +1489,50 @@ Large bursts average 160 blocks instead of 40. A core stays with its last RAT un
 | 9 banks per half | 7.1 / 19.0 ms | Too small |
 | 8 banks per half | **Overload** | The CM limits the carrier, not the DSP pool |
 
+*TDD pattern, with 11 shared cores and 80% load in each direction:*
+
+| Pattern | Downlink latency (5G / 6G) | Uplink latency (5G / 6G) | Average cores used |
+| :--- | ---: | ---: | ---: |
+| None, one direction | 7.7 / 7.7 ms | – | 9.5 |
+| DDDSU | 11.9 / 10.4 ms | 26.8 / 24.5 ms | 8.6 |
+| DDSUU | 13.3 / 15.1 ms | 17.3 / 18.3 ms | 8.7 |
+| DDDDDDDSUU | 12.5 / 11.1 ms | 30.2 / 28.4 ms | 9.1 |
+
+*Uplink load, with DDDSU:*
+
+| Uplink load per RAT | Uplink latency (5G / 6G) | Downlink latency (5G / 6G) |
+| ---: | ---: | ---: |
+| 20% | 8.6 / 8.5 ms | 11.6 / 9.9 ms |
+| 30% | 11.5 / 12.1 ms | 11.8 / 9.9 ms |
+| 40% | 26.8 / 24.5 ms | 11.9 / 10.4 ms |
+| 45% | **Overload** | 12.6 / 10.4 ms |
+
+*Opposite traffic, with DDDSU: downlink is 72% 5G and 8% 6G, uplink is 8% 5G and 72% 6G:*
+
+| Setup | Time lost per move | 5G downlink | 6G uplink | Core moves per slot |
+| :--- | ---: | ---: | ---: | ---: |
+| P3, 10 + 10 cores | – | 9.7 ms | 29.6 ms | 0 |
+| P2, 6 + 5 cores | – | **Overload** | **Overload** | 0 |
+| P1, 11 cores | 0 µs | 9.7 ms | 29.6 ms | 2.8 |
+| P1, 11 cores | 10 µs | 9.9 ms | 32.0 ms | 2.9 |
+| P1, 11 cores | 25 µs | 12.0 ms | 64.7 ms | 3.2 |
+| P1, 11 cores | 50 µs | 40.3 ms | **Overload** | 3.4 |
+| P1, 14 cores | 50 µs | 11.2 ms | 39.7 ms | 3.5 |
+| P1, 14 cores | 100 µs | **Overload** | **Overload** | 4.5 |
+
+With equal traffic in both directions, 50 µs per move changes the latency by less than 0.5 ms.
+
 **What this shows**
 
 - **A shared pool of 11 cores performs like two separate pools of 10.** This confirms Case 1 with queues and HARQ included. It still holds when each move costs a core up to 50 µs. At 100 µs, latency rises by about 15% to 30% and throughput stays the same.
 - **A static split fails when traffic is uneven.** One RAT is overloaded while cores of the other stay idle.
 - **The 6G compute cost matters most.** At 80% load, 11 cores are enough only while a 6G block costs less than about 1.5 times a 5G block.
 - **Memory can be the limit too.** With 8 banks per half the carrier is overloaded although DSP cores are free, so size cores and CM together.
+- **TDD can make switching much more expensive.** If 5G dominates the downlink and 6G the uplink, the split turns around in every TDD period and cores move about four times as often. The shared pool then needs switching times of about 10 µs, or more cores.
+- **Uplink is the slower direction.** With DDDSU it has one slot in five, and each transfer waits for a report and a grant.
 - **Plan for variation.** About 10% headroom is needed if the DSP load varies by 5%.
 
-**Limits of the simulator:** one carrier, one direction, one cell. It has no users, beams, TDD pattern, control channel limits or link adaptation. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
+**Limits of the simulator:** one carrier and one cell. It has no users, beams, uplink power limits, control channel limits or link adaptation. Uplink uses the same modulation and layers as downlink, so its throughput is optimistic. Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
 
 ## 12. Assumptions and open points
 

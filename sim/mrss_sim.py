@@ -2,12 +2,15 @@
 """Slot-by-slot simulator for 5G/6G spectrum sharing (MRSS) on one baseband.
 
 Models one shared carrier, a two-slot arbitration delay, HARQ retransmissions,
-separate DSP and common memory (CM) costs for 5G and 6G, and the time lost when a
-DSP core moves from one RAT to the other.
+separate DSP and common memory (CM) costs for 5G and 6G, the time lost when a DSP core
+moves from one RAT to the other, and a TDD pattern with separate downlink and uplink.
 Needs only standard Python (3.9 or later). See README.md, section 11.3.
+
+Author: Rajib Dash
 
   python3 sim/mrss_sim.py                          # one run with default settings
   python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5  # change settings
+  python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3    # downlink and uplink slots
   python3 sim/mrss_sim.py --experiment all         # all experiments
 """
 import argparse
@@ -30,10 +33,21 @@ GRANT_DELAY = 2                # demand reported in slot t is served in slot t +
 WINDOW_US = SLOT_MS * 1000 * 32 / 125       # time the DSP stage has in each slot
 FEEDBACK_DELAY = 2             # result of slot t is known at the start of slot t + 2
 RATS = ("5G", "6G")
+SPECIAL_DL = 6 / 14            # downlink part of an S slot: 6 of 14 symbols
 
 
 @dataclass(frozen=True)
 class Config:
+    """All settings of one simulation run.
+
+    Why: every result must be reproducible, so everything that influences a run is here.
+    The class is frozen (read-only). Experiments make changed copies with replace(), and a
+    run can never alter the settings of another one.
+    How: main() creates one command line option per field, for example --cores 12. Names that
+    end in 5 belong to 5G, names that end in 6 to 6G. Costs are factors: 1.0 means the value
+    of the README model, 1.5 means 50% more work per block.
+    """
+
     policy: str = "P1"         # P1 shared pool, P2 static core split, P3 separate pools
     slots: int = 10000
     warmup: int = 500          # slots left out of the statistics
@@ -57,12 +71,87 @@ class Config:
     jitter: float = 0.0        # standard deviation of the real DSP load
     headroom: float = 0.0      # extra DSP load the arbitrator plans for
     switch_us: float = 0.0     # time a core loses when it moves to the other RAT (P1)
+    tdd: str = ""              # slot pattern such as DDDSU, empty for one direction only
+    ul5: float = 0.4           # new uplink traffic, as a share of the uplink slots
+    ul6: float = 0.4           # (with a pattern, load5 and load6 are shares of the downlink)
+    ul_prep: int = 2           # slots a device needs between the grant and sending
+    dl_cost: float = 1.0       # DSP cost of a downlink block, relative to uplink
+    dl_cm: float = 0.5         # CM cost of a downlink block: no soft values are stored
+
+
+@dataclass(frozen=True)
+class Slot:
+    """Direction and size of one slot.
+
+    Why: with TDD, slots are not all the same. An S slot has room for less data, and downlink
+    needs different DSP work and memory than uplink.
+    How: blocks are counted as full-slot blocks. An S slot therefore has a smaller carrier
+    instead of shorter blocks. The default is one full slot at normal cost, which is also
+    used when no TDD pattern is set.
+    """
+
+    uplink: bool = False
+    carrier: int = CARRIER_RB
+    core: float = 1.0          # cost factors on top of the cost of each RAT
+    bank: float = 1.0
+
+
+def frame(cfg):
+    """Slot types of one TDD period, and which slots are decided at each position.
+
+    Why: downlink can be decided shortly before it is sent. For uplink, the device must first
+    receive the grant in a downlink slot and then needs time to prepare its data.
+    How: downlink is decided two slots ahead. For uplink, the search goes back from the
+    uplink slot to the last downlink slot that leaves ul_prep slots for the device. The
+    grant is sent there, and it is decided one slot before that.
+
+    Returns (slots, plan). plan[i] lists how many slots ahead a decision made at position i
+    applies. Example: in DDDSU, position 1 decides 2 slots ahead (S) and 3 slots ahead (U).
+    """
+    if not cfg.tdd:
+        return [Slot()], [[GRANT_DELAY]]
+    if set(cfg.tdd) - set("DSU") or "U" not in cfg.tdd or not set(cfg.tdd) & set("DS"):
+        raise ValueError("tdd needs downlink (D or S) and uplink (U) slots, for example DDDSU")
+    if cfg.ul_prep < 1:
+        raise ValueError("ul_prep must be at least 1")
+    types = {"D": Slot(False, CARRIER_RB, cfg.dl_cost, cfg.dl_cm),
+             "S": Slot(False, int(CARRIER_RB * SPECIAL_DL), cfg.dl_cost, cfg.dl_cm),
+             "U": Slot(True)}
+    n = len(cfg.tdd)
+    leads = []
+    for i, kind in enumerate(cfg.tdd):
+        lead = GRANT_DELAY
+        if kind == "U":
+            lead = cfg.ul_prep + 1
+            while cfg.tdd[(i - lead + 1) % n] == "U":
+                lead += 1
+        leads.append(lead)
+    # Switching time depends on the slot before, which must therefore be decided first
+    if cfg.switch_us and cfg.policy == "P1" and any(
+            leads[i] > leads[i - 1] + 1 for i in range(n)):
+        raise ValueError(f"switch_us does not work with tdd {cfg.tdd} and ul_prep {cfg.ul_prep}, "
+                         "because uplink would be decided before earlier slots")
+    plan = [[] for _ in range(n)]
+    for i, lead in enumerate(leads):
+        plan[(i - lead) % n].append(lead)
+    return [types[kind] for kind in cfg.tdd], [sorted(x) for x in plan]
 
 
 class Limits:
-    """Tells whether a split of resource blocks fits the hardware."""
+    """The hardware limits, and the state of the DSP pool.
+
+    Why: a split of the radio blocks is only useful if the DSP cores and the common memory can
+    process it. This class is the link between the radio split and the hardware split.
+    How: it converts blocks into whole cores and memory banks, and says whether they fit the
+    policy: P1 one shared pool, P2 one pool cut in two fixed parts, P3 one pool per RAT.
+    """
 
     def __init__(self, cfg):
+        """Prepare the cost per block and the first owner of each core.
+
+        The headroom is added to the planned core cost only. The real work in simulate() does not
+        include it, so it works as a safety margin against jitter.
+        """
         self.cfg = cfg
         plan = 1 + cfg.headroom
         self.core_cost = (CORES_PER_RB * cfg.cost5 * plan, CORES_PER_RB * cfg.cost6 * plan)
@@ -72,16 +161,32 @@ class Limits:
         # Cores that hold the program of each RAT. A core stays until the other RAT needs it.
         self.owned = [cfg.cores - cfg.cores // 2, cfg.cores // 2]
 
-    def cores(self, rat, rb):
-        """Cores needed, including extra ones that make up for switching time."""
-        work, owned = rb * self.core_cost[rat], self.owned[rat]
+    def cores(self, rat, rb, slot=Slot()):
+        """Whole DSP cores that one RAT needs for rb blocks.
+
+        Why: a core that comes from the other RAT must first load a new program and loses part of
+        its time. More cores are then needed for the same work.
+        How: with w = work, o = cores already owned and l = lost share, c cores deliver
+        o + (c - o) * (1 - l). Solving this for c gives the formula below. The tiny 1e-9 keeps
+        rounding errors from adding a whole core.
+        """
+        work, owned = rb * self.core_cost[rat] * slot.core, self.owned[rat]
         if self.loss and work > owned:
             work = (work - owned * self.loss) / (1 - self.loss)
         return math.ceil(work - 1e-9)
 
-    def commit(self, rb):
-        """Assign cores for a decided split. Returns cores, useful capacity and moves."""
-        cores = [self.cores(r, rb[r]) for r in (0, 1)]
+    def commit(self, rb, slot=Slot()):
+        """Assign cores for a decided split, and remember their new owners.
+
+        Why: whether a core has to move depends on the slot before. Splits must therefore be
+        committed in the order of the slots.
+        How: a RAT keeps its cores until the other one needs them. This avoids useless moves when
+        the load goes down for a short time.
+
+        Returns (cores per RAT, useful capacity per RAT, number of moved cores). The capacity is
+        lower than the number of cores if some of them lose time by moving.
+        """
+        cores = [self.cores(r, rb[r], slot) for r in (0, 1)]
         if self.cfg.policy != "P1":
             return cores, cores, 0
         moved = [max(0, cores[r] - self.owned[r]) for r in (0, 1)]
@@ -90,14 +195,24 @@ class Limits:
             self.owned[r] += moved[r] - moved[1 - r]
         return cores, capacity, sum(moved)
 
-    def banks(self, rat, rb):
-        return math.ceil(rb * self.bank_cost[rat] - 1e-9)
+    def banks(self, rat, rb, slot=Slot()):
+        """Whole CM banks that one RAT needs in one buffer half for rb blocks.
 
-    def fit(self, rb):
-        if rb[0] + rb[1] > CARRIER_RB:
+        A bank belongs to one RAT at a time, so that 5G and 6G never compete for the same bank.
+        That is why the result is rounded up for each RAT.
+        """
+        return math.ceil(rb * self.bank_cost[rat] * slot.bank - 1e-9)
+
+    def fit(self, rb, slot=Slot()):
+        """True if the split rb = (5G, 6G) fits the carrier, the cores and the CM banks.
+
+        This is the only place where the three policies differ in what they allow. The arbitrator
+        just asks this question and needs no knowledge about the hardware.
+        """
+        if rb[0] + rb[1] > slot.carrier:
             return False
         for use, size in ((self.cores, self.cfg.cores), (self.banks, self.cfg.banks)):
-            a, b = use(0, rb[0]), use(1, rb[1])
+            a, b = use(0, rb[0], slot), use(1, rb[1], slot)
             if self.cfg.policy == "P1" and a + b > size:
                 return False
             if self.cfg.policy == "P2" and (a > size - size // 2 or b > size // 2):
@@ -108,7 +223,13 @@ class Limits:
 
 
 def _largest(high, ok):
-    """Largest n in 0..high with ok(n) true. ok must be monotonic and true for 0."""
+    """Largest n in 0..high for which ok(n) is true.
+
+    Why: the arbitrator often needs the largest grant that still fits. Trying every value
+    would be too slow for thousands of slots.
+    How: binary search. It needs ok(0) to be true, and once ok fails it must fail for all
+    larger n. This holds here because more blocks never need less hardware.
+    """
     low = 0
     while low < high:
         mid = (low + high + 1) // 2
@@ -119,60 +240,101 @@ def _largest(high, ok):
     return low
 
 
-def _raise_to(rb, target, limits, first):
-    """Raise both RATs toward target together, then one by one."""
-    if limits.fit(target):
+def _raise_to(rb, target, limits, first, slot):
+    """Raise the split rb toward target as far as the hardware allows.
+
+    Why: if not everything fits, both RATs should be cut back in the same proportion.
+    How: first both grow together in 256 small steps. Then each RAT may use what is left,
+    because whole cores and banks leave small gaps. The caller changes "first" from slot to
+    slot, so that the gaps do not always go to the same RAT.
+    """
+    if limits.fit(target, slot):
         return list(target)
 
     def mix(n):
+        """The split after n of 256 equal steps from rb to target."""
         return [rb[r] + (target[r] - rb[r]) * n // 256 for r in (0, 1)]
-    rb = mix(_largest(256, lambda n: limits.fit(mix(n))))
+    rb = mix(_largest(256, lambda n: limits.fit(mix(n), slot)))
     for r in (first, 1 - first):
         def with_extra(n, r=r):
+            """The split with n more blocks for RAT r only."""
             return [rb[0] + n, rb[1]] if r == 0 else [rb[0], rb[1] + n]
-        rb = with_extra(_largest(target[r] - rb[r], lambda n: limits.fit(with_extra(n))))
+        rb = with_extra(_largest(target[r] - rb[r], lambda n: limits.fit(with_extra(n), slot)))
     return rb
 
 
-def arbitrate(need, prio, limits, first=0):
-    """Split one slot. need and prio are (5G, 6G) blocks, prio is part of need.
+def arbitrate(need, prio, limits, first=0, slot=Slot()):
+    """Split one slot between 5G and 6G. This is the MRSS arbitrator.
 
-    Returns the blocks per RAT, including the fixed blocks. The rule is the one in
-    README section 8.6: priority traffic, guaranteed shares, then lending.
+    Why: both RATs want the same blocks. The rule must serve urgent data first, protect a
+    minimum share for each RAT, and still leave nothing unused.
+    How, as in README section 8.6: start with the fixed signals, then
+    1. serve priority traffic (retransmissions),
+    2. give each RAT up to its guaranteed share of the rest (weight6),
+    3. lend what one RAT does not need to the other.
+    Each step only raises the split and stops at the hardware limits.
+
+    need and prio are (5G, 6G) blocks, and prio is part of need. Returns the blocks per RAT,
+    including the fixed blocks.
     """
     cfg = limits.cfg
     fixed = [cfg.fixed5, cfg.fixed6]
-    if not limits.fit(fixed):
+    if not limits.fit(fixed, slot):
         raise ValueError("fixed signals do not fit the hardware")
     full = [fixed[r] + need[r] for r in (0, 1)]
-    rb = _raise_to(fixed, [fixed[r] + min(prio[r], need[r]) for r in (0, 1)], limits, first)
-    left = CARRIER_RB - sum(rb)
+    rb = _raise_to(fixed, [fixed[r] + min(prio[r], need[r]) for r in (0, 1)], limits, first,
+                   slot)
+    left = slot.carrier - sum(rb)
     share6 = int(left * cfg.weight6)
     share = (left - share6, share6)
-    rb = _raise_to(rb, [min(full[r], rb[r] + share[r]) for r in (0, 1)], limits, first)
-    return _raise_to(rb, full, limits, first)
+    rb = _raise_to(rb, [min(full[r], rb[r] + share[r]) for r in (0, 1)], limits, first,
+                   slot)
+    return _raise_to(rb, full, limits, first, slot)
 
 
 class Block:
-    """One HARQ transport block: a list of (arrival slot, resource blocks)."""
+    """One HARQ transport block, the unit that is sent, checked and repeated.
+
+    parts lists (arrival slot, resource blocks), because one block can carry data that arrived
+    at different times. This is needed for the latency of each part. rb is the size and tx
+    counts the transmissions. __slots__ saves memory, as a run creates many blocks.
+    """
+
     __slots__ = ("parts", "rb", "tx")
 
     def __init__(self, parts):
+        """Create a block that has not been sent yet."""
         self.parts, self.rb, self.tx = parts, sum(n for _, n in parts), 0
 
 
-class Rat:
-    """Traffic queue, HARQ state and statistics of one RAT."""
+class Flow:
+    """Traffic of one RAT in one direction: queue, HARQ state and statistics.
+
+    Why: downlink and uplink of a RAT share the hardware but have separate data, feedback and
+    timing. With TDD there are four flows, otherwise two.
+    How: new data waits in queue, failed blocks wait in retx. offered, delivered and lost
+    count all slots and are used to check that no data disappears. stat counts only the slots
+    after the warm-up and is used for the results.
+    """
 
     def __init__(self, load):
+        """Create an empty flow. load is the new traffic as a share of the full carrier."""
         self.load = load
         self.queue, self.queued = deque(), 0
+        self.known = 0                                     # uplink blocks reported so far
         self.retx = deque()
         self.offered = self.delivered = self.lost = 0      # resource blocks, all slots
         self.stat = dict(offered=0, delivered=0, lost=0, first=0, sent=0, late=0, active=0)
         self.latency = {}                                  # slots -> resource blocks
 
     def arrive(self, slot, rng, burst, counted):
+        """Add the random new traffic of one slot.
+
+        Why: real traffic comes in bursts, and bursts cause the queues that sharing has to solve.
+        How: the number of bursts is Poisson distributed, made by multiplying random numbers until
+        they fall below the limit (Knuth's method). The size of each burst is exponential with
+        the mean "burst". On average this gives load * CARRIER_RB blocks per slot.
+        """
         # Poisson number of arrivals, each with an exponential size
         limit, count, p = math.exp(-self.load * CARRIER_RB / burst), 0, rng.random()
         while p > limit:
@@ -181,16 +343,24 @@ class Rat:
             self.add(slot, max(1, round(rng.expovariate(1 / burst))), counted)
 
     def add(self, slot, rb, counted=True):
+        """Put rb blocks that arrived in this slot at the end of the queue."""
         self.queue.append([slot, rb])
         self.queued += rb
         self.offered += rb
         self.stat["offered"] += rb * counted
 
     def retx_rb(self):
+        """Blocks that wait for a retransmission. They are priority demand."""
         return sum(b.rb for b in self.retx)
 
     def send(self, grant, tb_rb):
-        """Fill the grant: retransmissions first, then new data."""
+        """Fill the grant and return the blocks that are sent in this slot.
+
+        Why retransmissions go first: they are the oldest data, and they hold soft values in memory
+        until they succeed. A retransmission is never cut. If it does not fit, it waits.
+        How: the rest of the grant is filled with new data in the order of arrival, packed into
+        transport blocks of at most tb_rb resource blocks.
+        """
         out, waiting = [], deque()
         for block in self.retx:
             if block.rb <= grant:
@@ -211,12 +381,18 @@ class Rat:
                     self.queue.popleft()
             block = Block(parts)
             self.queued -= block.rb
+            self.known = max(0, self.known - block.rb)
             grant -= block.rb
             out.append(block)
         return out
 
 
 def percentile(hist, q):
+    """Smallest value that covers the share q of a histogram {value: count}.
+
+    A histogram is used instead of a list of all values, because a run has millions of blocks
+    but only a few different delays. Returns "not a number" if the histogram is empty.
+    """
     total, seen = sum(hist.values()), 0
     for value in sorted(hist):
         seen += hist[value]
@@ -228,7 +404,17 @@ def percentile(hist, q):
 def simulate(cfg, arrivals=None, trace=None):
     """Run one simulation and return a dict of results.
 
-    arrivals: optional {slot: (5G blocks, 6G blocks)} that replaces random traffic.
+    Why slot by slot: average load hides the real problems. Late grants, bursts and
+    retransmissions only show up when every slot is followed.
+    How: each slot runs the same four steps, marked in the code below:
+    1. HARQ results of an earlier slot arrive. Failed blocks wait to be sent again.
+    2. New traffic joins the queues.
+    3. The slot is sent with the split decided earlier. If the DSP work is larger than the
+       capacity of the assigned cores, all blocks of that RAT in this slot fail.
+    4. The arbitrator decides later slots from the demand that is known now.
+
+    arrivals: optional {slot: (5G blocks, 6G blocks)} that replaces random traffic. With a
+    TDD pattern, two more numbers can follow for the uplink of 5G and 6G.
     trace: optional list that receives one dict per slot.
     """
     if cfg.policy not in ("P1", "P2", "P3"):
@@ -237,97 +423,143 @@ def simulate(cfg, arrivals=None, trace=None):
         raise ValueError(f"switch_us must be at least 0 and below {WINDOW_US:g}")
     if not 0 <= cfg.warmup < cfg.slots:
         raise ValueError("warmup must be shorter than the run")
+    period, plan = frame(cfg)
+
+    def kind(slot):
+        """The Slot (direction, size, cost) of a slot number. The pattern repeats."""
+        return period[slot % len(period)]
+
     # Separate random streams, so that policies see the same traffic
-    traffic = [random.Random(f"{cfg.seed}-traffic-{r}") for r in RATS]
+    traffic = [random.Random(f"{cfg.seed}-traffic-{r}") for r in (*RATS, "5G-UL", "6G-UL")]
     channel = random.Random(f"{cfg.seed}-channel")
     load_rng = random.Random(f"{cfg.seed}-load")
     limits = Limits(cfg)
     fixed = (cfg.fixed5, cfg.fixed6)
-    rats = [Rat(cfg.load5), Rat(cfg.load6)]
-    if not limits.fit(fixed):
+    if not all(limits.fit(fixed, slot) for slot in period):
         raise ValueError("fixed signals do not fit the hardware")
-    # Each entry: blocks, cores, useful core capacity, cores that move
-    grants = deque((list(fixed), *limits.commit(fixed)) for _ in range(GRANT_DELAY))
+    # Traffic is a share of the blocks that its direction has in an average slot
+    share = [sum(s.carrier for s in period if s.uplink == up) / len(period) / CARRIER_RB
+             for up in (False, True)]
+    flows = [Flow(cfg.load5 * share[0]), Flow(cfg.load6 * share[0])]
+    if cfg.tdd:
+        flows += [Flow(cfg.ul5 * share[1]), Flow(cfg.ul6 * share[1])]
+    # Blocks per slot, and (cores, useful capacity, moved cores), which are assigned slot by slot
+    decided = {slot + lead for slot in range(2 * len(plan)) for lead in plan[slot % len(plan)]}
+    grants = {slot: list(fixed) for slot in range(max(map(max, filter(None, plan))))
+              if slot not in decided}                      # the first slots come too early
+    assigned, next_slot = {}, 0
+    while next_slot in grants:
+        assigned[next_slot] = limits.commit(grants[next_slot], kind(next_slot))
+        next_slot += 1
     in_air = {}
+    slots_of = [0, 0]                                      # counted slots per direction
     used_cores = used_banks = peak_soft = moves = 0
 
     for slot in range(cfg.slots):
         counted = slot >= cfg.warmup
+        now = kind(slot)
         # 1. HARQ results of an earlier slot
-        for r, block, late in in_air.pop(slot, ()):
-            rat = rats[r]
+        for f, block, late, sent_in in in_air.pop(slot, ()):
+            flow = flows[f]
             error = late or channel.random() < cfg.bler * cfg.harq_gain ** (block.tx - 1)
             if error and block.tx < cfg.max_tx:
-                rat.retx.append(block)
+                flow.retx.append(block)
             elif error:
-                rat.lost += block.rb
-                rat.stat["lost"] += block.rb * counted
+                flow.lost += block.rb
+                flow.stat["lost"] += block.rb * counted
             else:
-                rat.delivered += block.rb
-                rat.stat["delivered"] += block.rb * counted
+                flow.delivered += block.rb
+                flow.stat["delivered"] += block.rb * counted
                 if counted:
                     for arrived, n in block.parts:
-                        delay = slot - arrived
-                        rat.latency[delay] = rat.latency.get(delay, 0) + n
+                        # The data is decoded here, even if the feedback comes later
+                        delay = sent_in + FEEDBACK_DELAY - arrived
+                        flow.latency[delay] = flow.latency.get(delay, 0) + n
+        # The buffer reports sent in an uplink slot are known in the next slot
+        if slot and kind(slot - 1).uplink:
+            for flow in flows[2:]:
+                flow.known = flow.queued
         # 2. New traffic
-        for r, rat in enumerate(rats):
+        for f, flow in enumerate(flows):
             if arrivals is None:
-                rat.arrive(slot, traffic[r], cfg.burst, counted)
-            elif arrivals.get(slot, (0, 0))[r]:
-                rat.add(slot, arrivals[slot][r], counted)
-        # 3. Send this slot, using the split decided two slots ago
-        rb, cores, capacity, moved = grants.popleft()
-        banks = [limits.banks(r, rb[r]) for r in (0, 1)]
-        for r, rat in enumerate(rats):
-            sent = rat.send(rb[r] - fixed[r], cfg.tb_rb)
+                flow.arrive(slot, traffic[f], cfg.burst, counted)
+            elif sum(arrivals.get(slot, ())[f:f + 1]):
+                flow.add(slot, arrivals[slot][f], counted)
+        # 3. Send this slot, using the split decided earlier
+        rb, (cores, capacity, moved) = grants.pop(slot), assigned.pop(slot)
+        banks = [limits.banks(r, rb[r], now) for r in (0, 1)]
+        first_flow = 2 if now.uplink else 0
+        # Downlink feedback needs an uplink slot. Uplink is decoded in the base station.
+        known_at = slot + FEEDBACK_DELAY
+        if cfg.tdd and not now.uplink:
+            while not kind(known_at - 1).uplink:
+                known_at += 1
+        slots_of[now.uplink] += counted
+        for r in (0, 1):
+            f = first_flow + r
+            flow = flows[f]
+            sent = flow.send(rb[r] - fixed[r], cfg.tb_rb)
             sent_rb = sum(b.rb for b in sent)
-            work = (sent_rb + fixed[r]) * CORES_PER_RB * (cfg.cost5, cfg.cost6)[r]
+            work = (sent_rb + fixed[r]) * CORES_PER_RB * (cfg.cost5, cfg.cost6)[r] * now.core
             noise = max(0.0, 1 + load_rng.gauss(0, 1) * cfg.jitter)
             late = work * noise > capacity[r] + 1e-9       # the DSP work misses its deadline
             for block in sent:
                 block.tx += 1
-                rat.stat["first"] += block.rb * counted * (block.tx == 1)
-                in_air.setdefault(slot + FEEDBACK_DELAY, []).append((r, block, late))
-            rat.stat["sent"] += sent_rb * counted
-            rat.stat["late"] += late * counted
+                flow.stat["first"] += block.rb * counted * (block.tx == 1)
+                in_air.setdefault(known_at, []).append((f, block, late, slot))
+            flow.stat["sent"] += sent_rb * counted
+            flow.stat["late"] += late * counted
         if counted:
             used_cores += sum(cores)
             moves += moved
             used_banks += sum(banks)
-            # Soft values are kept from the first failure until the block is decoded
-            peak_soft = max(peak_soft, sum(rat.retx_rb() for rat in rats) + sum(
-                b.rb for items in in_air.values() for _, b, _ in items if b.tx > 1))
-        # 4. Report demand and decide the split for slot + 2
-        need, prio = [], []
-        for r, rat in enumerate(rats):
-            coming = grants[0][0][r] - fixed[r]            # already granted for the next slot
-            again = rat.retx_rb()
-            need.append(max(0, again + rat.queued - coming))
-            prio.append(max(0, again - coming))
-        split = arbitrate(need, prio, limits, first=slot % 2)
-        grants.append((split, *limits.commit(split)))
+            # Soft values are kept from the first failure until the block is decoded.
+            # With TDD, only uplink blocks are decoded in the base station.
+            first_ul = 2 if cfg.tdd else 0
+            peak_soft = max(peak_soft, sum(flow.retx_rb() for flow in flows[first_ul:]) + sum(
+                b.rb for items in in_air.values() for f, b, *_ in items
+                if b.tx > 1 and f >= first_ul))
+        # 4. Decide the split of later slots from the demand known now
+        for ahead in plan[slot % len(plan)]:
+            target = kind(slot + ahead)
+            need, prio = [], []
+            for r in (0, 1):
+                flow = flows[2 * target.uplink + r]
+                # Blocks already granted for earlier slots of the same direction
+                coming = sum(g[r] - fixed[r] for t, g in grants.items()
+                             if kind(t).uplink == target.uplink)
+                again = flow.retx_rb()
+                waiting = flow.known if target.uplink else flow.queued
+                need.append(max(0, again + waiting - coming))
+                prio.append(max(0, again - coming))
+            grants[slot + ahead] = arbitrate(need, prio, limits, slot % 2, target)
+            while next_slot in grants:
+                assigned[next_slot] = limits.commit(grants[next_slot], kind(next_slot))
+                next_slot += 1
         if trace is not None:
-            trace.append(dict(slot=slot, rb=tuple(rb), cores=tuple(cores), banks=tuple(banks),
-                              capacity=tuple(capacity), moved=moved,
+            trace.append(dict(slot=slot, uplink=now.uplink, rb=tuple(rb), cores=tuple(cores),
+                              banks=tuple(banks), capacity=tuple(capacity), moved=moved,
                               need=tuple(need), prio=tuple(prio)))
 
     n = cfg.slots - cfg.warmup
     result = {f.name: getattr(cfg, f.name) for f in fields(cfg)}
-    for name, rat in zip(("5g", "6g"), rats):
-        s = rat.stat
-        in_flight = sum(b.rb for items in in_air.values() for r, b, _ in items if rats[r] is rat)
+    for f, name in enumerate(("5g", "6g", "ul_5g", "ul_6g")):
+        flow = flows[f] if f < len(flows) else Flow(0)     # no uplink without a pattern
+        s = flow.stat
+        in_flight = sum(b.rb for items in in_air.values() for g, b, *_ in items if g == f)
         result.update({
             f"offered_{name}_gbps": s["offered"] * INFO_BITS_PER_RB / (n * SLOT_MS * 1e6),
             f"goodput_{name}_gbps": s["delivered"] * INFO_BITS_PER_RB / (n * SLOT_MS * 1e6),
-            f"mean_{name}_ms": SLOT_MS * sum(k * v for k, v in rat.latency.items())
-                               / max(1, sum(rat.latency.values())),
-            f"p99_{name}_ms": SLOT_MS * percentile(rat.latency, 0.99),
+            f"mean_{name}_ms": SLOT_MS * sum(k * v for k, v in flow.latency.items())
+                               / max(1, sum(flow.latency.values())),
+            f"p99_{name}_ms": SLOT_MS * percentile(flow.latency, 0.99)
+                              if f < len(flows) else 0.0,
             f"retx_{name}": 1 - s["first"] / s["sent"] if s["sent"] else 0.0,
             f"loss_{name}": s["lost"] / max(1, s["lost"] + s["delivered"]),
-            f"late_{name}": s["late"] / n,
-            f"queue_{name}_rb": rat.queued + rat.retx_rb(),
-            f"balance_{name}": rat.offered - rat.delivered - rat.lost - rat.queued
-                               - rat.retx_rb() - in_flight,
+            f"late_{name}": s["late"] / max(1, slots_of[f >= 2]),
+            f"queue_{name}_rb": flow.queued + flow.retx_rb(),
+            f"balance_{name}": flow.offered - flow.delivered - flow.lost - flow.queued
+                               - flow.retx_rb() - in_flight,
         })
     pools = 2 if cfg.policy == "P3" else 1
     result["avg_cores"] = used_cores / n
@@ -341,7 +573,12 @@ def simulate(cfg, arrivals=None, trace=None):
 # --- Experiments ---------------------------------------------------------------
 
 def experiments(base):
-    """Each experiment: (title, columns that vary, list of configurations)."""
+    """The experiments of the README, as {name: (title, columns that vary, configurations)}.
+
+    Why: the README tables can be repeated with one command and always use the same settings.
+    How: each configuration is a copy of base with a few changes. Options from the command line
+    are part of base, so an experiment can also be run with, for example, another --burst.
+    """
     return {
         "share": ("6G share of the traffic, at 80% total load", ("load6", "policy"),
                   [replace(base, policy=p, cores=10 if p == "P3" else 11,
@@ -367,6 +604,20 @@ def experiments(base):
                                    load5=0.43, load6=0.43, burst=160.0)
                            for p, c, u in (("P3", 10, 0.0), ("P1", 11, 0.0), ("P1", 11, 50.0),
                                            ("P1", 11, 100.0), ("P1", 12, 100.0))]),
+        "tdd": ("TDD pattern, at 80% load in each direction", ("tdd",),
+                [replace(base, tdd=t) for t in ("DDDSU", "DDSUU", "DDDDDDDSUU")]),
+        "uplink": ("Uplink load with DDDSU, equal for 5G and 6G", ("ul5", "ul6"),
+                   [replace(base, tdd="DDDSU", ul5=u, ul6=u) for u in (0.2, 0.3, 0.4, 0.45)]),
+        "tdd-share": ("Downlink mostly 5G, uplink mostly 6G, with DDDSU", ("policy", "cores"),
+                      [replace(base, tdd="DDDSU", policy=p, cores=c, load5=0.72, load6=0.08,
+                               ul5=0.08, ul6=0.72)
+                       for p, c in (("P1", 11), ("P2", 11), ("P3", 10))]),
+        "tdd-switch": ("The same traffic, when cores lose time as they move",
+                       ("cores", "switch_us"),
+                       [replace(base, tdd="DDDSU", cores=c, switch_us=u, load5=0.72, load6=0.08,
+                                ul5=0.08, ul6=0.72)
+                        for c, u in ((11, 0.0), (11, 10.0), (11, 25.0), (11, 50.0), (11, 100.0),
+                                     (12, 50.0), (14, 50.0), (14, 100.0))]),
     }
 
 
@@ -376,10 +627,19 @@ SHOW = (("goodput_5g_gbps", "5G Gbps", ".2f"), ("goodput_6g_gbps", "6G Gbps", ".
         ("late_6g", "6G late", ".2%"), ("avg_cores", "used cores", ".1f"),
         ("moves_per_slot", "moves/slot", ".2f"),
         ("peak_harq_mb", "HARQ MB", ".2f"))
+SHOW_UL = (("goodput_ul_5g_gbps", "5G UL Gbps", ".2f"), ("goodput_ul_6g_gbps", "6G UL Gbps", ".2f"),
+           ("p99_ul_5g_ms", "5G UL p99 ms", ".1f"), ("p99_ul_6g_ms", "6G UL p99 ms", ".1f"))
 
 
 def run_many(configs, seeds):
-    """Run every configuration with several seeds and average the numeric results."""
+    """Run every configuration with several seeds and average the numeric results.
+
+    Why several seeds: one random run can be lucky. All configurations use the same seeds and
+    so see the same traffic, which makes their differences meaningful.
+    How: the runs are independent and are spread over the CPU cores. A row is marked as
+    overload if a flow delivers less than 98% of its traffic. Its queue then keeps growing, and
+    the latency depends on the length of the run.
+    """
     jobs = [replace(c, seed=c.seed + i) for c in configs for i in range(seeds)]
     workers = max(1, min(len(jobs), (os.cpu_count() or 2) - 1))    # leave one CPU free
     with ProcessPoolExecutor(workers) as pool:
@@ -392,21 +652,33 @@ def run_many(configs, seeds):
         row.update({f.name: getattr(cfg, f.name) for f in fields(cfg)})    # exact settings
         # Mark runs that cannot carry the traffic: latency then depends on run length
         row["overload"] = any(
-            row[f"goodput_{r}_gbps"] < 0.98 * row[f"offered_{r}_gbps"] for r in ("5g", "6g"))
+            row[f"goodput_{r}_gbps"] < 0.98 * row[f"offered_{r}_gbps"]
+            for r in ("5g", "6g", "ul_5g", "ul_6g"))
         rows.append(row)
     return rows
 
 
 def print_table(title, keys, rows):
+    """Print results as a Markdown table, ready to be copied into the README.
+
+    keys are the settings that vary in this experiment. The uplink columns only appear if a
+    TDD pattern is used.
+    """
+    show = SHOW + SHOW_UL if rows[0]["tdd"] else SHOW     # with TDD, the first ones are downlink
     print(f"\n{title}\n")
-    print("| " + " | ".join([*keys, *(name for _, name, _ in SHOW), "overload"]) + " |")
-    print("|" + " ---: |" * (len(keys) + len(SHOW) + 1))
+    print("| " + " | ".join([*keys, *(name for _, name, _ in show), "overload"]) + " |")
+    print("|" + " ---: |" * (len(keys) + len(show) + 1))
     for row in rows:
-        cells = [str(row[k]) for k in keys] + [format(row[k], f) for k, _, f in SHOW]
+        cells = [str(row[k]) for k in keys] + [format(row[k], f) for k, _, f in show]
         print("| " + " | ".join([*cells, "yes" if row["overload"] else "no"]) + " |")
 
 
 def main():
+    """Command line: read the settings, run one configuration or experiments, show results.
+
+    The options are created from the fields of Config, so a new setting needs no extra code
+    here.
+    """
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for f in fields(Config):
         parser.add_argument(f"--{f.name}", type=type(f.default), default=f.default)
