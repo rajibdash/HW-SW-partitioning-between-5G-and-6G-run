@@ -3,13 +3,13 @@
 <!-- badges: only for GitHub, tools/build_pdf.py leaves them out -->
 [![CI: tests](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/actions/workflows/tests.yml)
 [![Python 3.11 or later](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](#1110-arbitrator-in-c)
-[![Simulators need no packages](https://img.shields.io/badge/simulator_packages-none-2ea44f)](#113-slot-by-slot-simulator)
-[![182 tests](https://img.shields.io/badge/tests-182-2ea44f)](./tests)
-[![RATs: 5G and 6G](https://img.shields.io/badge/RAT-5G_%2B_6G-1d4ed8)](#12-hardware-partition-on-a-real-site)
-[![Read the PDF](https://img.shields.io/badge/docs-PDF-B91C1C)](./docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf)
-[![Status: research](https://img.shields.io/badge/status-research-f59e0b)](#purpose-objectives-and-vision)
-[![License: MIT](https://img.shields.io/badge/license-MIT-64748b)](./LICENSE)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/cpp)
+[![Simulators need no packages](https://img.shields.io/badge/simulator_packages-none-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/sim)
+[![182 tests](https://img.shields.io/badge/tests-182-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
+[![RATs: 5G and 6G](https://img.shields.io/badge/RAT-5G_%2B_6G-1d4ed8)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#12-hardware-partition-on-a-real-site)
+[![Read the PDF](https://img.shields.io/badge/docs-PDF-B91C1C)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf)
+[![Status: research](https://img.shields.io/badge/status-research-f59e0b)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#132-roadmap)
+[![License: MIT](https://img.shields.io/badge/license-MIT-64748b)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/LICENSE)
 <!-- /badges -->
 
 **Author:** Rajib Dash
