@@ -9,7 +9,7 @@
 
 **Real-world 5G hardware partitions workloads across rigid, fixed-function ASICs and general-purpose CPUs, whereas sustainable 6G deployments shift to unified, heterogeneous compute fabrics combining domain-specific tensor accelerators, DPUs, and shared GPU/CPU pools.** By moving away from siloed telecom silicon and avoiding O-RAN interface overheads, operators can deploy an evolutionary, software-defined architecture that co-hosts deterministic radio processing alongside AI inference and sensing workloads on the exact same physical servers.
 
-Across a 5-year lifecycle, **converged 6G AI-RAN macro sites reduce energy consumption per gigabit by ~75–79% and cut 5-year Net Total Cost of Ownership (TCO) by 13.6% against RAN-only 5G ASIC sites (and 29.8% against 5G sites with separate edge AI servers).** At a 1,000-site regional scale, this architecture eliminates **23,098 to 58,580 metric tons of CO₂** over five years while achieving sub-millisecond deterministic L1/ISAC timing via zero-copy CXL 3.0 and GPUDirect memory architectures.
+Across a 5-year lifecycle, **converged 6G AI-RAN macro sites reduce energy consumption per gigabit by ~75–79% and cut 5-year Net Total Cost of Ownership (TCO) by 13.6% against RAN-only 5G ASIC sites (and 29.8% against 5G sites with separate edge AI servers).** At a 1,000-site regional scale, this architecture eliminates **8,853 metric tons of CO₂ (vs. RAN-only 5G) to 22,555 metric tons (vs. 5G with separate edge AI)** over five years while achieving sub-millisecond deterministic L1/ISAC timing via zero-copy CXL 3.0 and GPUDirect memory architectures.
 
 ---
 
@@ -142,13 +142,13 @@ Scaling the single-site architecture across a **1,000-site regional metro networ
 
 ### 5.2 Regional Market TCO Sensitivity (Per-Site 5-Year Net TCO)
 
-Because electricity tariffs, outdoor cooling efficiency (PUE), and local labor/lease rates vary globally, the table below models per-site 5-year Net TCO across three distinct regional profiles:
+Because electricity tariffs and outdoor cooling efficiency (PUE) vary globally, the table below models per-site 5-year Net TCO across three distinct regional profiles. Site power, CapEx, lease and maintenance, and AIaaS revenue are held at the Section 4 baseline values:
 
 | Regional Market Archetype | Grid Tariff & PUE | Dedicated 5G SA (RAN-Only) | Dedicated 5G SA + Siloed AI | Converged 6G AI-RAN | 6G Net Savings vs. 5G+AI |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Nordic / Hydro-Powered Grid** *(e.g., Sweden, Norway — low tariff, free-air cooling)* | $0.08 / kWh, PUE `1.15` | $179,039 | $220,491 | **$156,773** | **-$63,718 (-28.9%)** |
+| **Nordic / Hydro-Powered Grid** *(e.g., Sweden, Norway — low tariff, free-air cooling)* | $0.08 / kWh, PUE `1.15` | $171,089 | $210,708 | **$147,896** | **-$62,812 (-29.8%)** |
 | **North America Urban Baseline** *(Standard commercial tariff, active cabinet cooling)* | $0.16 / kWh, PUE `1.25` | $185,280 | $227,974 | **$160,101** | **-$67,873 (-29.8%)** |
-| **High-Tariff Europe / Dense APAC** *(e.g., Germany, UK, Japan — high energy & AIaaS demand)* | $0.32 / kWh, PUE `1.35` | $231,614 | $284,655 | **$197,366** | **-$87,289 (-30.7%)** |
+| **High-Tariff Europe / Dense APAC** *(e.g., Germany, UK, Japan — high energy & AIaaS demand)* | $0.32 / kWh, PUE `1.35` | $215,765 | $265,064 | **$186,318** | **-$78,746 (-29.7%)** |
 
 ---
 
