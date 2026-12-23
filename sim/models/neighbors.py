@@ -11,7 +11,7 @@ use the result as part of the SINR. See README.md, section 11.8.
 Author: Rajib Dash
 """
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from models.beams import SECTOR_DEG, beam_width_deg
 from models.uplink_power import MIN_DISTANCE_M, SHADOW_DB, Device, path_loss_db
@@ -58,17 +58,22 @@ class Neighbors:
         if self.radius_m < MIN_DISTANCE_M:
             raise ValueError(f"cell_m must be at least {MIN_DISTANCE_M}")
 
-    def _factor(self, rng):
+    def state(self, site):
+        """(load, part with the other RAT) of one site. Here, all sites are the same."""
+        return self.load, self.other
+
+    def _factor(self, rng, site):
         """Strength of one neighbor, relative to an active one whose beam hits.
 
         A beam hits with the chance beam width / sector width. Otherwise only its side lobes
         arrive, which are beam_db weaker.
         """
         active, hit, other = (rng.random() for _ in range(3))
-        if active >= self.load:
+        load, different = self.state(site)
+        if active >= load:
             return 0.0
         loss = 0.0 if hit < beam_width_deg(self.ports) / SECTOR_DEG else self.beam_db
-        if other >= self.other:
+        if other >= different:
             loss += self.same_db
         return 10 ** (-loss / 10)
 
@@ -97,9 +102,9 @@ class Neighbors:
         distance, angle = self._place(rng), math.radians(angle)
         x, y = distance * math.cos(angle), distance * math.sin(angle)
         own, total = self._loss(distance, rng), 0.0
-        for a, b in self._sites():
+        for site, (a, b) in enumerate(self._sites()):
             loss = self._loss(math.hypot(a - x, b - y), rng)
-            total += self._factor(rng) * 10 ** (min(0.0, own - loss) / 10)
+            total += self._factor(rng, site) * 10 ** (min(0.0, own - loss) / 10)
         return total
 
     def uplink(self, rng, radio):
@@ -110,12 +115,29 @@ class Neighbors:
         site, so it is not received better here than there.
         """
         total = 0.0
-        for a, b in self._sites():
+        for site, (a, b) in enumerate(self._sites()):
             distance, angle = self._place(rng), rng.uniform(0, 2 * math.pi)
             x, y = a + distance * math.cos(angle), b + distance * math.sin(angle)
             home = self._loss(distance, rng)
             here = max(home, self._loss(max(MIN_DISTANCE_M, math.hypot(x, y)), rng))
             blocks = min(NEIGHBOR_BLOCKS,
                          Device(radio.sinr_one_block(home), radio.min_quality).cap)
-            total += self._factor(rng) * radio.sinr_one_block(here) / blocks
+            total += self._factor(rng, site) * radio.sinr_one_block(here) / blocks
         return total
+
+
+@dataclass(frozen=True)
+class LiveNeighbors(Neighbors):
+    """Neighbor cells that are simulated too, so their load changes all the time.
+
+    Why: with an arbitrator of its own, each neighbor moves its border between 5G and 6G. The
+    interference then follows from what the cells really send, and not from a setting.
+    How: multi_cell.py measures the blocks of every cell and writes the result to seen, as one
+    (load, part with the other RAT) for each site. The rest is the same as in Neighbors.
+    """
+
+    seen: list = field(default_factory=lambda: [(0.0, 0.0)] * SITES)
+
+    def state(self, site):
+        """What was measured for this site."""
+        return self.seen[site]

@@ -19,14 +19,14 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-calculations-and-simulators) |
-| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions, [section 11.11](#1111-neighbor-cells-with-their-own-arbitrator) for several cells |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | See what comes next | [Section 13](#13-future-improvements) |
 | Look up power, cost or chip data | [Reference A](#reference-a-specification) and [Reference B](#reference-b-accelerators) |
 | Look up an abbreviation | [Reference D](#reference-d-abbreviations) |
 
-**Status:** this repository holds documentation, two small analytic scripts, a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator and a [simulator for several carriers](#114-several-carriers-with-different-slot-lengths). The arbitrator also exists in [C++](#1110-arbitrator-in-c). The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2 and the decision times measured in section 11.10.
+**Status:** this repository holds documentation, two small analytic scripts, a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator and a [simulator for several carriers](#114-several-carriers-with-different-slot-lengths). A third simulator runs [several cells](#1111-neighbor-cells-with-their-own-arbitrator). The arbitrator also exists in [C++](#1110-arbitrator-in-c). The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2 and the decision times measured in section 11.10.
 
 **Quick start:** you need Python 3.11 or later and nothing else. Only the C++ version in [section 11.10](#1110-arbitrator-in-c) also needs a compiler. `python3 --version` shows yours. The Python that comes with macOS is older, so install a newer one from [python.org](https://www.python.org/downloads/). Run these commands from the main folder of the repository. On macOS the command is usually `python3`, not `python`.
 
@@ -35,6 +35,7 @@ git clone https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run.
 cd HW-SW-partitioning-between-5G-and-6G-run
 python3 sim/mrss_sim.py                      # one simulation run
 python3 sim/multi_carrier.py                 # several carriers on one DSP pool
+python3 sim/multi_cell.py                    # seven neighbor cells
 python3 -m unittest discover -s tests        # check that everything works
 ```
 
@@ -73,7 +74,7 @@ python3 -m unittest discover -s tests        # check that everything works
 | **1. Size the shared hardware** | DSP cores and memory banks, compared with separate hardware | Answered by the simulators | Sections 7, 11.3 and 11.4 |
 | **2. Design the arbitrator** that divides blocks, cores and memory in every slot | No late slot, guaranteed share for each RAT, nothing left unused | Design and simulator ready. The C++ version decides within the time budget on a laptop, not tested on baseband hardware | Sections 8 and 11 |
 | **3. Place each function** in fixed hardware or in software | Time budget and energy per bit | Calculated, not simulated | Sections 7.1 and 10 |
-| **4. Include real radio conditions** | Capacity and cores with TDD, uplink power, beams, neighbor cells and control regions | Simulated with simplified models | Sections 11.5 to 11.9 |
+| **4. Include real radio conditions** | Capacity and cores with TDD, uplink power, beams, neighbor cells and control regions | Simulated with simplified models | Sections 11.5 to 11.9 and 11.11 |
 | **5. Plan the rollout** from 5G only to mostly 6G | Hardware needed at each stage | Four stages calculated | Sections 1.2 and 7.5 |
 | **6. Confirm the numbers** with measurements | Difference between model and test system | Open | Sections 9.10 and 13 |
 
@@ -210,7 +211,7 @@ These answers come from the calculations and the simulator in this repository. T
 | **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
 | **RQ1**, TDD | Sharing also works with TDD. On a single carrier, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Sections 11.3 and 11.5 | Real switching time |
 | **RQ1**, beams | Two devices per block bring up to 60% more data, but need about four times the cores. | Section 11.7 | Real isolation between beams |
-| **RQ1**, neighbors | Neighbor cells should put the border between 5G and 6G in the same place. | Section 11.8 | Neighbors with their own arbitrator |
+| **RQ1**, neighbors | Let each cell choose its own border between 5G and 6G. A common border helps only if the cells have a similar traffic mix and receivers suppress their own RAT well. | Sections 11.8 and 11.11 | Real suppression in receivers, uplink |
 | **RQ1**, control | Use the same control symbols for both RATs, unless there are many small packets. | Section 11.9 | Whether the 6G standard allows it |
 | **RQ1**, decision time | One arbitrator decision takes at most about 2 µs in C++, within its budget of 30 µs. | Section 11.10 | A real-time system, where nothing interrupts the decision |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
@@ -954,7 +955,7 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Uplink power** | Devices near the cell edge cannot use wide allocations | Limit block count per user and give edge users the better blocks | Simulator (11.6), without choosing better blocks |
 | **Massive MIMO beams** | Both RATs share antennas and transmit power | Split power along with blocks, and test joint beams later | Simulator (11.7), without the power split |
 | **Users sharing the same blocks** | More layers raise the DSP load for the same blocks | Use the cost per block and layer, not blocks alone | Simulator (11.7) |
-| **Neighbor cells** | A different split next door causes interference | Align the border between neighbors on a slower timescale | Simulator (11.8), with fixed neighbors |
+| **Neighbor cells** | A different split next door causes interference | Let each cell decide freely. Align the border only if neighbors have a similar traffic mix | Simulator (11.8 and 11.11) |
 
 **Compute and memory**
 
@@ -1158,6 +1159,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E14** | Neighbor cells with different load, and with another border between 5G and 6G | RQ1, RQ3 |
 | **E15** | Separate and overlapping control regions, for different bursts and message sizes | RQ1 |
 | **E16** | Time of one arbitrator decision in C++, compared with the 30 µs budget | RQ1 |
+| **E17** | Seven cells with their own arbitrators, with free, fixed and common borders | RQ1 |
 
 ### 9.7 Tools
 
@@ -1168,6 +1170,7 @@ No single tool covers the whole problem, so combine levels and pass results betw
 | Analytic | [Section 11](#11-calculations-and-simulators) | First sizing and sanity checks |
 | Decision time | [C++ arbitrator](#1110-arbitrator-in-c) | Time of one arbitrator decision |
 | Slot | [MRSS simulator](#113-slot-by-slot-simulator) | Arbitration, HARQ, DSP pool and CM limits |
+| Several cells | [Seven-cell simulator](#1111-neighbor-cells-with-their-own-arbitrator) | Interference between cells that each decide alone |
 | Inside a slot | [Multi-carrier simulator](#114-several-carriers-with-different-slot-lengths) | DSP work of several carriers, in microseconds |
 | Link | [Sionna](https://nvlabs.github.io/sionna/) | Error rates and receiver algorithms |
 | Network | [ns-3 5G-LENA](https://5g-lena.cttc.es/) | Traffic, scheduling and per-slot load |
@@ -1214,6 +1217,7 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E14** Neighbor cells | Ready | `sim/mrss_sim.py --experiment neighbors`, `neighbors-border`, `neighbors-uplink`, `neighbors-beams`, and `sim/multi_carrier.py --experiment neighbors` |
 | **E15** Control regions | Ready | `sim/mrss_sim.py --experiment control`, `control-burst`, `control-size`, `control-beams`, and `sim/multi_carrier.py --experiment control` |
 | **E16** Decision time | Ready | `tools/cpp_arbitrator.py` |
+| **E17** Neighbor cells with their own arbitrator | Ready | `sim/multi_cell.py --experiment border`, `mix`, `margin`, `change`, `receiver` |
 
 ### 9.10 Calibration and validation
 
@@ -1505,7 +1509,7 @@ python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
 python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6 to 11.9, about 14 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s tests               # 150 tests, about 3 minutes
+python3 -m unittest discover -s tests               # 166 tests, about 4 minutes
 ```
 
 **What happens in each slot**
@@ -2272,13 +2276,13 @@ Average of five runs on one mid-band carrier, and of three runs for two carriers
 
 - **Neighbors cost capacity, not cores.** With 50% load next door, a block carries 72% of its data. The carrier takes 60% load but not 70%. The pool of 11 cores is still large enough, because a slot never has more than 273 blocks.
 - **The same traffic uses more of the pool.** At 50% own load, the cores in use rise from 6.7 to 8.6 with 50% load next door, and to 9.6 with 80%. This leaves less spare capacity for AI jobs ([section 1.5](#15-findings-so-far), RQ5).
-- **Keep the border aligned with the neighbors.** If they use more 6G than our cell, 5G meets 6G on part of its blocks. Its latency rises from about 21 to 52 ms with 65% 6G next door, and at 80% it is overloaded. 6G keeps its data per block, but waits a little longer.
-- **Alignment matters more with better receivers.** With 10 dB suppression, a full mismatch takes 5G from 89% to 61% of the data per block. With no suppression, the border makes no difference.
+- **A different border next door costs data.** If the neighbors use more 6G than our cell, 5G meets 6G on part of its blocks. Its latency rises from about 21 to 52 ms with 65% 6G next door, and at 80% it is overloaded. 6G keeps its data per block, but waits a little longer. This does not mean that cells should always share one border, because that also stops lending inside each cell. [Section 11.11](#1111-neighbor-cells-with-their-own-arbitrator) compares both effects.
+- **The border matters more with better receivers.** With 10 dB suppression, a full mismatch takes 5G from 89% to 61% of the data per block. With no suppression, the border makes no difference.
 - **In uplink, small cells suffer most.** At 150 m, 80% load next door takes the data per block from 88% to 58%. At 500 m, noise is already the limit, so the data per block hardly changes. Latency still rises, because the weakest devices get even slower.
 - **Beams win back the lost capacity, but need cores.** With 50% load next door, 80% own load fits only with two devices per block and about 30 cores. More cores without beams change nothing. With 11 cores, beams deliver slightly less than no beams.
 - **The new band is affected less.** Its beams are half as wide and hit devices of other cells less often. It also has only one RAT, so it has no border to align.
 
-**Limits:** the neighbor load is a setting. The neighbors do not run their own arbitrator and do not react to our cell. Only the first ring of sites is included, and other sectors of the same site are not. The interference of a burst stays the same until it is finished, and the scheduler knows it exactly. All cells use the same TDD pattern at the same time, so uplink and downlink of different cells never meet. Downlink noise is left out, because interference is much stronger at these cell sizes. The LTE carrier has no neighbors.
+**Limits:** the neighbor load is a setting. The neighbors do not run their own arbitrator and do not react to our cell, unlike in [section 11.11](#1111-neighbor-cells-with-their-own-arbitrator). Only the first ring of sites is included, and other sectors of the same site are not. The interference of a burst stays the same until it is finished, and the scheduler knows it exactly. All cells use the same TDD pattern at the same time, so uplink and downlink of different cells never meet. Downlink noise is left out, because interference is much stronger at these cell sizes. The LTE carrier has no neighbors.
 
 ### 11.9 Control regions
 
@@ -2435,6 +2439,114 @@ Measured on a laptop with an Intel Core i5-8279U (2.4 GHz), macOS and Apple clan
 
 **Limits:** this is a laptop and not a baseband processor, so the times are a first indication. Collecting reports and sending grants are separate steps in section 8.5 and are not included. With beams, the simulator tries up to nine ways to share blocks in each slot. Each try needs one decision like those above, plus an estimate of the data it would carry. That search is not part of the C++ version. The checks and fallback states of [section 8.7](#87-operating-states-and-faults) are not included either, except that faulty input is refused.
 
+### 11.11 Neighbor cells with their own arbitrator
+
+In [section 11.8](#118-neighbor-cells), the load and the border of the neighbor cells are settings. In a real network, every cell moves its border between 5G and 6G in every slot. Should cells agree on a common border, or should each decide freely? `sim/multi_cell.py` runs seven cells side by side to find out:
+
+```bash
+python3 sim/multi_cell.py                                    # every cell decides freely
+python3 sim/multi_cell.py --border common --margin 27        # a common border
+python3 sim/multi_cell.py --experiment all                   # all tables below, about 10 to 15 minutes
+```
+
+**How it works**
+
+```mermaid
+flowchart LR
+    A["Seven cells,<br/>each with its own traffic,<br/>DSP pool and arbitrator"] --> B["Blocks on the air<br/>in this slot"]
+    B --> C["Common blocks of<br/>each pair of cells:<br/>same RAT or other RAT"]
+    C --> D["Data per block<br/>of new devices"]
+    D --> A
+    A --> E["Common border,<br/>updated from the traffic<br/>of all cells"]
+    E --> A
+```
+
+1. **Seven cells.** Each cell uses the arbitrator, HARQ and hardware limits of `sim/mrss_sim.py`. The pattern of seven cells is repeated in all directions, so every cell has six neighbors and none is at the edge.
+2. **Place on the carrier.** 5G fills the carrier from the lower end and 6G from the upper end. The other RAT is met only where one cell uses 5G beyond the point where a neighbor starts with 6G.
+3. **Interference.** The program counts these blocks in every slot and averages them over about 20 slots. A new device then gets its data per block as in section 11.8.
+4. **Feedback.** Weaker blocks mean that a cell needs more of them. This disturbs its neighbors more, which then also need more blocks.
+
+| Border rule | What a cell may do |
+| :--- | :--- |
+| **Free** | Each arbitrator uses the whole carrier, as in the rest of this document |
+| **Fixed** | All cells use the same border, set by `--weight6`. No cell may cross it |
+| **Common** | All cells use the same border. It moves every `--update_ms` with the traffic and the queues of all cells |
+| **Margin** | Blocks by which a cell may cross a fixed or common border |
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--border`, `--margin` | free, 0 | Border rule, see above |
+| `--update_ms` | 100 | Time between two updates of a common border |
+| `--load`, `--share6` | 0.4, 0.5 | Traffic per cell, and its 6G part |
+| `--spread` | 0 | Difference between cells. With 0.3, their 6G parts lie between 20% and 80% |
+| `--swing`, `--swing_ms` | 0, 1000 | Change of the 6G part over time, and length of one cycle |
+| `--same_db` | 3 | Suppression of interference from the same RAT in dB, an assumption |
+
+**Results**
+
+Average of three runs with 11 DSP cores per cell. Latency is the 99th percentile of the slower RAT in the worst of the seven cells. "Overload" means that at least one cell cannot carry its traffic.
+
+*Same traffic mix in all cells, half 5G and half 6G*
+
+| Load per cell | Border | Data per block, 5G / 6G | Blocks used | Blocks that meet the other RAT | Worst latency |
+| ---: | :--- | ---: | ---: | ---: | ---: |
+| 40% | Free | 60% / 59% | 78% | 16% | 11.7 ms |
+| 40% | Fixed | 63% / 64% | 74% | 0% | 13.8 ms |
+| 40% | Common | 63% / 64% | 74% | 0% | 13.7 ms |
+| 40% | Common, margin 27 | 62% / 62% | 75% | 6% | 13.2 ms |
+| 45% | Free | 57% / 57% | 91% | 15% | 21.8 ms |
+| 45% | Common | 60% / 61% | 86% | 0% | 25.0 ms |
+| 50% | Any | 57% to 58% | 98% to 100% | 0% to 3% | **Overload** |
+
+*Different mix: from 20% 6G in one cell to 80% in another*
+
+| Load per cell | Border | Data per block, 5G / 6G | Blocks used | Blocks that meet the other RAT | Worst latency |
+| ---: | :--- | ---: | ---: | ---: | ---: |
+| 30% | Free | 66% / 66% | 54% | 14% | 5.7 ms |
+| 30% | Common | 69% / 71% | 51% | 0% | 12.3 ms |
+| 30% | Common, margin 27 | 68% / 70% | 52% | 5% | 9.2 ms |
+| 35% | Free | 62% / 63% | 66% | 19% | 7.7 ms |
+| 35% | Common | 67% / 68% | 61% | 0% | 23.8 ms |
+| 35% | Common, margin 27 | 65% / 66% | 63% | 7% | 12.8 ms |
+| 40% | Free | 58% / 58% | 81% | 25% | 14.3 ms |
+| 40% | Common | 65% / 65% | 71% | 0% | **Overload** |
+| 40% | Common, margin 27 | 61% / 61% | 75% | 10% | **Overload** |
+| 40% | Common, margin 55 | 60% / 60% | 78% | 17% | 30.3 ms |
+| 40% | Common, margin 137 | 58% / 58% | 81% | 25% | 14.8 ms |
+
+*Traffic in all cells that swings between 20% and 80% 6G every second, at 40% load*
+
+| Border | Update every | Worst latency, no margin | Worst latency, margin 27 |
+| :--- | ---: | ---: | ---: |
+| Free | – | 13.3 ms | – |
+| Fixed | – | **Overload** | – |
+| Common | 10 ms | 14.2 ms | 12.3 ms |
+| Common | 50 ms | 31.3 ms | 17.2 ms |
+| Common | 100 ms | 49.8 ms | 25.5 ms |
+| Common | 500 ms | **Overload** | **Overload** |
+
+*Better receivers: the same RAT is suppressed by 10 dB*
+
+| Traffic mix | Load per cell | Border | Data per block, 5G / 6G | Cores used | Worst latency |
+| :--- | ---: | :--- | ---: | ---: | ---: |
+| Same in all cells | 60% | Free | 74% / 74% | 9.6 | 23.2 ms |
+| Same in all cells | 60% | Common | 82% / 82% | 8.7 | 16.8 ms |
+| 20% to 80% 6G | 40% | Free | 76% / 75% | 7.1 | 7.8 ms |
+| 20% to 80% 6G | 40% | Common | 87% / 87% | 6.2 | 9.8 ms |
+| 20% to 80% 6G | 50% | Free | 67% / 67% | 9.2 | 21.3 ms |
+| 20% to 80% 6G | 50% | Common | 85% / 85% | 7.3 | **Overload** |
+
+**What this shows**
+
+- **Cells slow each other down.** At 40% load per cell, 78% of the blocks are in use, because each block carries only about 60% of its data. The network is full at about 50% load. With a fixed load next door, section 11.8 cannot show this.
+- **A common border improves every block, but stops lending.** It adds 3 to 7 points of data per block with 3 dB suppression, and 8 to 18 with 10 dB, so cells use fewer blocks and cores. In exchange, a RAT can no longer use what the other one leaves free in its own cell.
+- **With different traffic in each cell, let cells decide freely.** At 40% load, a common border overloads the cells whose mix is far from the average, while free cells still work. A margin reduces the damage, but it reaches the latency of free cells only when it is so large that the border hardly limits anything.
+- **With the same mix, it depends on the receivers.** With 3 dB, free cells are slightly better. With 10 dB, the common border is better: 16.8 instead of 23.2 ms, with one core less.
+- **A common border must move quickly.** If the traffic mix changes within a second, an update every 10 ms works as well as free cells. Updates every 100 ms already cost a lot of latency.
+- **Recommendation:** start with free cells. Add a common border if neighbor cells have a similar mix, receivers suppress their own RAT well, and the border can follow the traffic quickly.
+
+**Limits:** only downlink on one carrier, without TDD, beams in the own cell or control regions. The data per block of a device is set when its data arrives, from the average interference at that time. Changes from slot to slot are therefore not a cause of failed blocks. All cells have the same load, and only the mix differs. The exchange between cells takes no time, which favors the common border. Whole cells are assumed to use the carrier in the same order, 5G from below and 6G from above.
+
 ## 12. Assumptions and open points
 
 | Topic | What to know |
@@ -2473,7 +2585,7 @@ These steps are planned and not part of the repository yet. They are listed in t
 | Step | What it adds | Finished when |
 | :--- | :--- | :--- |
 | **1. Arbitrator on a real-time system** | Removes the interruptions seen in section 11.10 | Ten million decisions in a row stay below 30 µs |
-| **2. Neighbor cells with their own arbitrator** | Lets cells align the border between 5G and 6G, see section 11.8 | Aligned and free borders are compared over time |
+| **2. Neighbor cells with TDD, uplink and beams** | Extends section 11.11, which covers downlink only | Free and common borders are compared in both directions |
 | **3. Agent for slow control** | Adapts the sharing policy to the traffic, see section 13.3 | It beats the best fixed policy on traffic it was not trained on |
 | **4. Bus and memory timing** | Finds delays inside a slot that average load hides | Section 9.2 is simulated for single slots |
 | **5. Sensing and edge AI in the simulator** | Answers RQ5 with simulation instead of calculation | AI load is added without late radio slots |
@@ -2769,8 +2881,8 @@ Until then, the 6G hardware described here is a target design rather than a stan
 ```text
 README.md         this document
 docs/             the PDF version, and the diagrams in docs/images/
-sim/              the two simulators
-sim/models/       radio models that both simulators use
+sim/              the three simulators
+sim/models/       radio models that the simulators share
 cpp/              the arbitrator in C++
 tests/            tests, one file per simulator and model, and one for the C++ version
 tools/            scripts that build the PDF, and compare and time the C++ version
@@ -2787,11 +2899,12 @@ tools/            scripts that build the PDF, and compare and time the C++ versi
 | [docs/images/rrm-sharing-5g-6g.svg](./docs/images/rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
 | [sim/multi_carrier.py](./sim/multi_carrier.py) | Simulator for several carriers with different slot lengths, with or without TDD |
+| [sim/multi_cell.py](./sim/multi_cell.py) | Simulator for seven neighbor cells with their own arbitrators |
 | [sim/models/uplink_power.py](./sim/models/uplink_power.py) | Uplink power model, used by both simulators |
 | [sim/models/beams.py](./sim/models/beams.py) | Beam model, used by both simulators |
-| [sim/models/neighbors.py](./sim/models/neighbors.py) | Interference from neighbor cells, used by both simulators |
+| [sim/models/neighbors.py](./sim/models/neighbors.py) | Interference from neighbor cells, used by all simulators |
 | [sim/models/control.py](./sim/models/control.py) | Control regions, used by both simulators |
-| [tests/test_mrss_sim.py](./tests/test_mrss_sim.py), [tests/test_multi_carrier.py](./tests/test_multi_carrier.py), [tests/test_uplink_power.py](./tests/test_uplink_power.py), [tests/test_beams.py](./tests/test_beams.py), [tests/test_neighbors.py](./tests/test_neighbors.py), [tests/test_control.py](./tests/test_control.py) | Tests for the simulators |
+| [tests/test_mrss_sim.py](./tests/test_mrss_sim.py), [tests/test_multi_carrier.py](./tests/test_multi_carrier.py), [tests/test_uplink_power.py](./tests/test_uplink_power.py), [tests/test_beams.py](./tests/test_beams.py), [tests/test_neighbors.py](./tests/test_neighbors.py), [tests/test_control.py](./tests/test_control.py), [tests/test_multi_cell.py](./tests/test_multi_cell.py) | Tests for the simulators |
 | [cpp/arbitrator.hpp](./cpp/arbitrator.hpp), [cpp/arbitrator.cpp](./cpp/arbitrator.cpp) | The arbitrator in C++ |
 | [cpp/main.cpp](./cpp/main.cpp) | Program that repeats or times decisions |
 | [tests/test_cpp_arbitrator.py](./tests/test_cpp_arbitrator.py) | Tests that compare the C++ version with Python |

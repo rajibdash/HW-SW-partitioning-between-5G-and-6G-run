@@ -828,7 +828,7 @@ def arbitrate_beams(flows, coming, limits, first, slot, levels, messages=None):
     return best
 
 
-def device_flows(flows, cfg, loads, uplink, tag="", freq_ghz=3.5, ports=64):
+def device_flows(flows, cfg, loads, uplink, tag="", freq_ghz=3.5, ports=64, live=None):
     """Replace flows by the kind that power limits, beams, neighbors and control regions need.
 
     Why: all of them look at single devices, and both simulators need the same rules.
@@ -837,12 +837,13 @@ def device_flows(flows, cfg, loads, uplink, tag="", freq_ghz=3.5, ports=64):
 
     cfg is a Config, or a Site of multi_carrier.py, which has the same settings. loads are the
     loads of the flows, and give the border between 5G and 6G in the own cell. uplink is None
-    without a power limit. tag separates the random streams of different carriers.
+    without a power limit. tag separates the random streams of different carriers. live holds
+    the LiveNeighbors of (5G, 6G) in downlink, if the neighbor cells are simulated as well.
     """
     result = []
     for f, flow in enumerate(flows):
         limited = uplink if f >= 2 else None
-        neighbors = None
+        neighbors = live[f] if live and f < 2 else None
         if cfg.nb_load and (f < 2 or limited):
             first = f - f % 2
             both = loads[first] + loads[first + 1]
@@ -877,7 +878,21 @@ def percentile(hist, q):
 
 
 def simulate(cfg, arrivals=None, trace=None):
-    """Run one simulation and return a dict of results.
+    """Run one simulation of a single cell and return a dict of results. See run_cell()."""
+    steps = run_cell(cfg, arrivals, trace)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return end.value[0]
+
+
+def run_cell(cfg, arrivals=None, trace=None, limits=None, live=None, loads=None):
+    """Simulate one cell, and pause after every slot.
+
+    Why it pauses: multi_cell.py runs several cells side by side. They must all finish a slot
+    before the next one starts, because they disturb each other. simulate() does not need the
+    pauses and simply continues.
 
     Why slot by slot: average load hides the real problems. Late grants, bursts and
     retransmissions only show up when every slot is followed.
@@ -891,6 +906,12 @@ def simulate(cfg, arrivals=None, trace=None):
     arrivals: optional {slot: (5G blocks, 6G blocks)} that replaces random traffic. With a
     TDD pattern, two more numbers can follow for the uplink of 5G and 6G.
     trace: optional list that receives one dict per slot.
+    limits: optional Limits with extra rules, such as a border between 5G and 6G.
+    live: optional LiveNeighbors for (5G, 6G) in downlink, instead of nb_load.
+    loads: optional function that returns (load5, load6) for a slot, if the traffic changes.
+
+    This is a generator. After each slot it gives (blocks on the air as (5G, 6G), flows). At the
+    end it returns (dict of results, flows).
     """
     if cfg.policy not in ("P1", "P2", "P3"):
         raise ValueError("policy must be P1, P2 or P3")
@@ -912,7 +933,7 @@ def simulate(cfg, arrivals=None, trace=None):
     traffic = [random.Random(f"{cfg.seed}-traffic-{r}") for r in (*RATS, "5G-UL", "6G-UL")]
     channel = random.Random(f"{cfg.seed}-channel")
     load_rng = random.Random(f"{cfg.seed}-load")
-    limits = Limits(cfg)
+    limits = limits or Limits(cfg)
     fixed = (cfg.fixed5, cfg.fixed6)
     if not all(limits.fit(fixed, slot) for slot in period):
         raise ValueError("fixed signals do not fit the hardware")
@@ -929,7 +950,8 @@ def simulate(cfg, arrivals=None, trace=None):
         raise ValueError("nb_load and nb_share6 must be 0 to 1")
     levels = sharing_levels(cfg.beams, cfg.beam_always)
     uplink = Uplink(cfg.ul_power, cfg.cell_m, cfg.ul_quality) if cfg.ul_power else None
-    flows = device_flows(flows, cfg, (cfg.load5, cfg.load6, cfg.ul5, cfg.ul6), uplink)
+    flows = device_flows(flows, cfg, (cfg.load5, cfg.load6, cfg.ul5, cfg.ul6), uplink,
+                         live=live)
     shared = {}                                            # slots with their sharing
     messages = {}                                          # slot -> control messages per RAT
     # Blocks per slot, and (cores, useful capacity, moved cores), which are assigned slot by slot
@@ -969,6 +991,8 @@ def simulate(cfg, arrivals=None, trace=None):
             for flow in flows[2:]:
                 flow.report(slot - 1)
         # 2. New traffic
+        if loads:
+            flows[0].load, flows[1].load = (load * share[0] for load in loads(slot))
         for f, flow in enumerate(flows):
             if arrivals is None:
                 flow.arrive(slot, traffic[f], cfg.burst, counted)
@@ -985,6 +1009,7 @@ def simulate(cfg, arrivals=None, trace=None):
             while not kind(known_at - 1).uplink:
                 known_at += 1
         slots_of[now.uplink] += counted
+        on_air = list(fixed)
         for r in (0, 1):
             f = first_flow + r
             flow = flows[f]
@@ -995,6 +1020,7 @@ def simulate(cfg, arrivals=None, trace=None):
             if control:
                 flow.stat["served"] = flow.stat.get("served", 0) + flow.served * counted
             sent_rb = sum(b.rb for b in sent)
+            on_air[r] += sent_rb
             work = ((flow.dsp_blocks(sent) + fixed[r]) * CORES_PER_RB
                     * (cfg.cost5, cfg.cost6)[r] * now.core)
             noise = max(0.0, 1 + load_rng.gauss(0, 1) * cfg.jitter)
@@ -1058,6 +1084,7 @@ def simulate(cfg, arrivals=None, trace=None):
             trace.append(dict(slot=slot, uplink=now.uplink, rb=tuple(rb), cores=tuple(cores),
                               banks=tuple(banks), capacity=tuple(capacity), moved=moved,
                               need=tuple(need), prio=tuple(prio)))
+        yield on_air, flows
 
     n = cfg.slots - cfg.warmup
     result = {f.name: getattr(cfg, f.name) for f in fields(cfg)}
@@ -1091,7 +1118,7 @@ def simulate(cfg, arrivals=None, trace=None):
     result["moves_per_slot"] = moves / n
     result["avg_banks"] = used_banks / n
     result["peak_harq_mb"] = peak_soft * SOFT_BYTES_PER_RB / 1e6
-    return result
+    return result, flows
 
 
 # --- Experiments ---------------------------------------------------------------
