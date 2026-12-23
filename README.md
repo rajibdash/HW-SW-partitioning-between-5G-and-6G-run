@@ -297,7 +297,7 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | Document | Contents |
 | :--- | :--- |
 | [Specification v4 (PDF)](./5G_vs_6G_Hardware_Partitioning_Specification-v4.pdf) | Latest version |
-| [Specification v3 (Markdown)](./5G_vs_6G_Hardware_Partitioning_Specification-v3.md) · [PDF](./5G_vs_6G_Hardware_Partitioning_Specification-v3.pdf) | Previous version, including its own timing budget |
+| [Specification v3 (PDF)](./5G_vs_6G_Hardware_Partitioning_Specification-v3.pdf) | Previous version, including its own timing budget |
 | [NVIDIA vs. Huawei AI chips (PDF)](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) | Chip and rack-level comparison of AI accelerators |
 
 The [full specification](#full-specification) above combines both versions.
