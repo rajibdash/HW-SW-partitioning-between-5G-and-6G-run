@@ -622,6 +622,7 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | :--- | :--- | :--- | :---: |
 | **Unequal cost per block** | 6G receivers may need more work than 5G | Separate core and CM cost for each RAT | Simulator |
 | **Whole cores and banks** | Rounding can exceed the pool | Keep one core, and one bank per half, in reserve | Both |
+| **Cores moving between RATs** | A moved core loses time while it loads the other RAT's program | Keep cores with their last RAT, and plan for the lost time | Simulator |
 | **Different slot lengths** | A 125 µs RAT cannot wait for a 500 µs task | Pinned cores and tasks cut into pieces | No |
 | **Several carriers** | Each carrier has its own arbitrator, but the pool is shared | A higher-level step divides the pool between carriers first | No |
 | **CM and bus contention** | Average load looks fine while a burst causes a miss | Limit bandwidth per RAT and simulate single slots | No |
@@ -694,6 +695,7 @@ Stage 5 runs in parallel with stages 3 and 4, so it does not add to the totals.
 | Streams S / layers L | 8 / 4 | 8 to 64 / 4 to 16 |
 | Partition scenario | P1 | P1 to P4 |
 | DSP cores per MRSS carrier | 11 | 6 to 20 |
+| Core switching time | 0 µs | 0 to 100 µs |
 | CM per MRSS carrier | 24 banks of 256 KB | 12 to 48 banks |
 | Soft value width | 8 bits | 4 to 8 bits |
 | Acceleration model | Inline | Inline, look-aside |
@@ -778,7 +780,7 @@ P1 needs about 4.7 MB of CM in total. P3 needs about 9.5 MB, because each side m
 
 **Finding:** P1 handles every split with 95 GFLOPS. P3 also does, but needs 190 GFLOPS and is never more than half used. P2 fails as soon as the load moves away from 50/50.
 
-**To simulate:** add the cost of switching between RATs. P1 loses its advantage if switching takes too much of the slot.
+**Simulated:** the [simulator](#113-slot-by-slot-simulator) adds queues, HARQ and the time lost when a core moves. P1 keeps its advantage while a move costs up to about 50 µs of the 128 µs window.
 
 ### Case 2: short or long slot
 
@@ -987,14 +989,14 @@ if __name__ == "__main__":
 
 ### 11.3 Slot-by-slot simulator
 
-[sim/mrss_sim.py](./sim/mrss_sim.py) runs the arbitrator over thousands of slots with random traffic. It adds what the script in 11.2 leaves out: queues, the two-slot decision delay, HARQ, and separate DSP and CM costs for 5G and 6G.
+[sim/mrss_sim.py](./sim/mrss_sim.py) runs the arbitrator over thousands of slots with random traffic. It adds what the script in 11.2 leaves out: queues, the two-slot decision delay, HARQ, separate DSP and CM costs for 5G and 6G, and the time lost when a DSP core moves between RATs.
 
 ```bash
 python3 sim/mrss_sim.py                             # one run
 python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
-python3 sim/mrss_sim.py --experiment all            # all tables below, about 40 s
+python3 sim/mrss_sim.py --experiment all            # all tables below, about 1 minute
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s sim                 # 15 tests, under 10 s
+python3 -m unittest discover -s sim                 # 19 tests, under 20 s
 ```
 
 **What happens in each slot**
@@ -1014,6 +1016,7 @@ python3 -m unittest discover -s sim                 # 15 tests, under 10 s
 | `--cm5`, `--cm6` | 1.0 | CM cost per block, relative to section 7.4 |
 | `--cores`, `--banks` | 11 | DSP cores, and CM banks per buffer half |
 | `--bler`, `--harq_gain` | 0.1 | First error rate, and its multiplier for each retransmission |
+| `--switch_us` | 0 | Time a DSP core loses when it moves to the other RAT, out of its 128 µs window per slot |
 | `--jitter`, `--headroom` | 0 | Random variation of the DSP load, and the margin planned for it |
 
 **Results**
@@ -1057,14 +1060,26 @@ At a cost of 1.5, 12 cores bring 6G back to 8.5 ms, and 10 cores are overloaded.
 | 10% | 0.05% / 0.06% | 7.7 / 7.7 ms |
 | 15% | 0% / 0% | 7.7 / 7.7 ms |
 
+*Core switching cost (5G / 6G latency):*
+
+| Setup | Time lost per move | 80% load, normal bursts | 86% load, large bursts |
+| :--- | ---: | ---: | ---: |
+| P3, 10 + 10 cores | – | 7.7 / 7.7 ms | 46.4 / 47.6 ms |
+| P1, 11 cores | 0 µs | 7.7 / 7.7 ms | 46.4 / 47.6 ms |
+| P1, 11 cores | 50 µs | 7.8 / 7.8 ms | 47.2 / 48.5 ms |
+| P1, 11 cores | 100 µs | 9.4 / 9.5 ms | 54.5 / 60.2 ms |
+| P1, 12 cores | 100 µs | 8.5 / 8.5 ms | 52.0 / 55.0 ms |
+
+Large bursts average 160 blocks instead of 40. A core stays with its last RAT until the other one needs it, so only 0.3 to 1.2 cores move per slot. The arbitrator knows the lost time and assigns extra cores to make up for it, so switching causes no late slots.
+
 **What this shows**
 
-- **A shared pool of 11 cores performs like two separate pools of 10.** This confirms Case 1 with queues and HARQ included.
+- **A shared pool of 11 cores performs like two separate pools of 10.** This confirms Case 1 with queues and HARQ included. It still holds when each move costs a core up to 50 µs. At 100 µs, latency rises by about 15% to 30% and throughput stays the same.
 - **A static split fails when traffic is uneven.** One RAT is overloaded while cores of the other stay idle.
 - **The 6G compute cost matters most.** At 80% load, 11 cores are enough only while a 6G block costs less than about 1.5 times a 5G block.
 - **Plan for variation.** About 10% headroom is needed if the DSP load varies by 5%.
 
-**Limits of the simulator:** one carrier, one direction, one cell. It has no users, beams, TDD pattern, control channel limits or link adaptation. The error rate is fixed instead of coming from a radio channel. Switching cores between RATs is free, which favors P1. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
+**Limits of the simulator:** one carrier, one direction, one cell. It has no users, beams, TDD pattern, control channel limits or link adaptation. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
 
 ## 12. Assumptions and open points
 

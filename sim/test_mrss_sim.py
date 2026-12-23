@@ -1,9 +1,13 @@
 """Tests for the MRSS simulator. Run: python3 -m unittest discover -s sim"""
+import math
 import random
 import unittest
 from dataclasses import replace
 
-from mrss_sim import CARRIER_RB, Config, Limits, arbitrate, simulate
+from mrss_sim import (CARRIER_RB, CORES_PER_RB, INFO_BITS_PER_RB, SLOT_MS, Config, Limits,
+                      arbitrate, simulate)
+
+CARRIER_GBPS = CARRIER_RB * INFO_BITS_PER_RB / (SLOT_MS * 1e6)
 
 SHORT = Config(slots=3000, warmup=200)
 
@@ -106,7 +110,42 @@ class Simulation(unittest.TestCase):
         plain, safe = simulate(cfg), simulate(replace(cfg, headroom=0.15))
         self.assertGreater(plain["late_5g"], safe["late_5g"])
 
+    def test_switching_cost_by_hand(self):
+        # Half of the window is lost (64 of 128 us), and each RAT starts with 6 + 5 cores
+        limits = Limits(Config(switch_us=64))
+        rb = math.ceil(7 / CORES_PER_RB) - 1          # a little less than 7 cores of work
+        # 6 owned cores give 6. The missing 1 needs two moved cores at half capacity.
+        self.assertEqual(limits.commit([rb, 4]), ([8, 1], [7.0, 1.0], 2))
+        self.assertEqual(limits.owned, [8, 3])
+        # The same split again needs no move, so 7 cores are enough
+        self.assertEqual(limits.commit([rb, 4]), ([7, 1], [7.0, 1.0], 0))
+        self.assertEqual(limits.owned, [8, 3])
+
+    def test_switching_keeps_limits_and_causes_no_late_work(self):
+        for switch in (10, 50, 100, 120):
+            trace, cfg = [], replace(SHORT, load5=0.6, load6=0.6, switch_us=switch)
+            out = simulate(cfg, trace=trace)
+            self.assertEqual((out["late_5g"], out["late_6g"]), (0, 0))
+            self.assertEqual((out["balance_5g"], out["balance_6g"]), (0, 0))
+            for row in trace:
+                self.assertLessEqual(sum(row["cores"]), cfg.cores)
+
+    def test_switching_does_not_starve_a_rat(self):
+        # 5G holds almost all cores, then both RATs have full queues
+        cfg = Config(slots=1500, warmup=500, bler=0.0, switch_us=100)
+        out = simulate(cfg, arrivals={s: (500, 0 if s < 400 else 500) for s in range(1500)})
+        self.assertGreater(out["goodput_6g_gbps"], 0.35 * CARRIER_GBPS)
+
+    def test_switching_cost_only_affects_shared_pool(self):
+        for policy in ("P2", "P3"):
+            a = simulate(replace(SHORT, policy=policy))
+            b = simulate(replace(SHORT, policy=policy, switch_us=100))
+            self.assertEqual({**a, "switch_us": 0}, {**b, "switch_us": 0})
+            self.assertEqual(b["moves_per_slot"], 0)
+
     def test_bad_settings_are_rejected(self):
+        with self.assertRaises(ValueError):
+            simulate(replace(SHORT, switch_us=128))
         with self.assertRaises(ValueError):
             simulate(replace(SHORT, policy="P9"))
         with self.assertRaises(ValueError):

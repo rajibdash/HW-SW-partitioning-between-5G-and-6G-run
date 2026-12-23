@@ -2,7 +2,8 @@
 """Slot-by-slot simulator for 5G/6G spectrum sharing (MRSS) on one baseband.
 
 Models one shared carrier, a two-slot arbitration delay, HARQ retransmissions,
-and separate DSP and common memory (CM) costs for 5G and 6G.
+separate DSP and common memory (CM) costs for 5G and 6G, and the time lost when a
+DSP core moves from one RAT to the other.
 Needs only standard Python (3.9 or later). See README.md, section 11.3.
 
   python3 sim/mrss_sim.py                          # one run with default settings
@@ -26,6 +27,7 @@ BANKS_PER_RB = 9.26 / 273      # 256 KB CM banks per buffer half at cost 1.0
 INFO_BITS_PER_RB = 12 * 12 * 4 * 8 * 0.75   # 4 layers, 256-QAM, code rate 0.75
 SOFT_BYTES_PER_RB = 12 * 12 * 4 * 8         # 8-bit soft values
 GRANT_DELAY = 2                # demand reported in slot t is served in slot t + 2
+WINDOW_US = SLOT_MS * 1000 * 32 / 125       # time the DSP stage has in each slot
 FEEDBACK_DELAY = 2             # result of slot t is known at the start of slot t + 2
 RATS = ("5G", "6G")
 
@@ -54,6 +56,7 @@ class Config:
     tb_rb: int = 32            # largest transport block, in resource blocks
     jitter: float = 0.0        # standard deviation of the real DSP load
     headroom: float = 0.0      # extra DSP load the arbitrator plans for
+    switch_us: float = 0.0     # time a core loses when it moves to the other RAT (P1)
 
 
 class Limits:
@@ -64,9 +67,28 @@ class Limits:
         plan = 1 + cfg.headroom
         self.core_cost = (CORES_PER_RB * cfg.cost5 * plan, CORES_PER_RB * cfg.cost6 * plan)
         self.bank_cost = (BANKS_PER_RB * cfg.cm5, BANKS_PER_RB * cfg.cm6)
+        # Share of its window that a core loses when it moves. Only P1 moves cores.
+        self.loss = cfg.switch_us / WINDOW_US if cfg.policy == "P1" else 0.0
+        # Cores that hold the program of each RAT. A core stays until the other RAT needs it.
+        self.owned = [cfg.cores - cfg.cores // 2, cfg.cores // 2]
 
     def cores(self, rat, rb):
-        return math.ceil(rb * self.core_cost[rat] - 1e-9)
+        """Cores needed, including extra ones that make up for switching time."""
+        work, owned = rb * self.core_cost[rat], self.owned[rat]
+        if self.loss and work > owned:
+            work = (work - owned * self.loss) / (1 - self.loss)
+        return math.ceil(work - 1e-9)
+
+    def commit(self, rb):
+        """Assign cores for a decided split. Returns cores, useful capacity and moves."""
+        cores = [self.cores(r, rb[r]) for r in (0, 1)]
+        if self.cfg.policy != "P1":
+            return cores, cores, 0
+        moved = [max(0, cores[r] - self.owned[r]) for r in (0, 1)]
+        capacity = [cores[r] - moved[r] * self.loss for r in (0, 1)]
+        for r in (0, 1):
+            self.owned[r] += moved[r] - moved[1 - r]
+        return cores, capacity, sum(moved)
 
     def banks(self, rat, rb):
         return math.ceil(rb * self.bank_cost[rat] - 1e-9)
@@ -211,6 +233,8 @@ def simulate(cfg, arrivals=None, trace=None):
     """
     if cfg.policy not in ("P1", "P2", "P3"):
         raise ValueError("policy must be P1, P2 or P3")
+    if not 0 <= cfg.switch_us < WINDOW_US:
+        raise ValueError(f"switch_us must be at least 0 and below {WINDOW_US:g}")
     if not 0 <= cfg.warmup < cfg.slots:
         raise ValueError("warmup must be shorter than the run")
     # Separate random streams, so that policies see the same traffic
@@ -220,9 +244,12 @@ def simulate(cfg, arrivals=None, trace=None):
     limits = Limits(cfg)
     fixed = (cfg.fixed5, cfg.fixed6)
     rats = [Rat(cfg.load5), Rat(cfg.load6)]
-    start = [list(fixed) for _ in range(GRANT_DELAY)]
-    grants, in_air = deque(start), {}
-    used_cores = used_banks = peak_soft = 0
+    if not limits.fit(fixed):
+        raise ValueError("fixed signals do not fit the hardware")
+    # Each entry: blocks, cores, useful core capacity, cores that move
+    grants = deque((list(fixed), *limits.commit(fixed)) for _ in range(GRANT_DELAY))
+    in_air = {}
+    used_cores = used_banks = peak_soft = moves = 0
 
     for slot in range(cfg.slots):
         counted = slot >= cfg.warmup
@@ -249,15 +276,14 @@ def simulate(cfg, arrivals=None, trace=None):
             elif arrivals.get(slot, (0, 0))[r]:
                 rat.add(slot, arrivals[slot][r], counted)
         # 3. Send this slot, using the split decided two slots ago
-        rb = grants.popleft()
-        cores = [limits.cores(r, rb[r]) for r in (0, 1)]
+        rb, cores, capacity, moved = grants.popleft()
         banks = [limits.banks(r, rb[r]) for r in (0, 1)]
         for r, rat in enumerate(rats):
             sent = rat.send(rb[r] - fixed[r], cfg.tb_rb)
             sent_rb = sum(b.rb for b in sent)
             work = (sent_rb + fixed[r]) * CORES_PER_RB * (cfg.cost5, cfg.cost6)[r]
             noise = max(0.0, 1 + load_rng.gauss(0, 1) * cfg.jitter)
-            late = work * noise > cores[r] + 1e-9       # the DSP work misses its deadline
+            late = work * noise > capacity[r] + 1e-9       # the DSP work misses its deadline
             for block in sent:
                 block.tx += 1
                 rat.stat["first"] += block.rb * counted * (block.tx == 1)
@@ -266,6 +292,7 @@ def simulate(cfg, arrivals=None, trace=None):
             rat.stat["late"] += late * counted
         if counted:
             used_cores += sum(cores)
+            moves += moved
             used_banks += sum(banks)
             # Soft values are kept from the first failure until the block is decoded
             peak_soft = max(peak_soft, sum(rat.retx_rb() for rat in rats) + sum(
@@ -273,13 +300,15 @@ def simulate(cfg, arrivals=None, trace=None):
         # 4. Report demand and decide the split for slot + 2
         need, prio = [], []
         for r, rat in enumerate(rats):
-            coming = grants[0][r] - fixed[r]            # already granted for the next slot
+            coming = grants[0][0][r] - fixed[r]            # already granted for the next slot
             again = rat.retx_rb()
             need.append(max(0, again + rat.queued - coming))
             prio.append(max(0, again - coming))
-        grants.append(arbitrate(need, prio, limits, first=slot % 2))
+        split = arbitrate(need, prio, limits, first=slot % 2)
+        grants.append((split, *limits.commit(split)))
         if trace is not None:
             trace.append(dict(slot=slot, rb=tuple(rb), cores=tuple(cores), banks=tuple(banks),
+                              capacity=tuple(capacity), moved=moved,
                               need=tuple(need), prio=tuple(prio)))
 
     n = cfg.slots - cfg.warmup
@@ -303,6 +332,7 @@ def simulate(cfg, arrivals=None, trace=None):
     pools = 2 if cfg.policy == "P3" else 1
     result["avg_cores"] = used_cores / n
     result["core_use"] = used_cores / n / (cfg.cores * pools)
+    result["moves_per_slot"] = moves / n
     result["avg_banks"] = used_banks / n
     result["peak_harq_mb"] = peak_soft * SOFT_BYTES_PER_RB / 1e6
     return result
@@ -326,13 +356,25 @@ def experiments(base):
         "jitter": ("DSP load variation of 5%, with different headroom", ("headroom",),
                    [replace(base, jitter=0.05, headroom=h, cores=13)
                     for h in (0.0, 0.05, 0.1, 0.15)]),
+        "switch": ("Time lost when a core moves, with P3 as the reference",
+                   ("policy", "cores", "switch_us"),
+                   [replace(base, policy="P3", cores=10)]
+                   + [replace(base, cores=c, switch_us=u)
+                      for c in (11, 12) for u in (0.0, 10.0, 25.0, 50.0, 75.0, 100.0)]),
+        "switch-stress": ("Time lost when a core moves, at 86% load with large bursts",
+                          ("policy", "cores", "switch_us"),
+                          [replace(base, policy=p, cores=c, switch_us=u,
+                                   load5=0.43, load6=0.43, burst=160.0)
+                           for p, c, u in (("P3", 10, 0.0), ("P1", 11, 0.0), ("P1", 11, 50.0),
+                                           ("P1", 11, 100.0), ("P1", 12, 100.0))]),
     }
 
 
 SHOW = (("goodput_5g_gbps", "5G Gbps", ".2f"), ("goodput_6g_gbps", "6G Gbps", ".2f"),
         ("p99_5g_ms", "5G p99 ms", ".1f"), ("p99_6g_ms", "6G p99 ms", ".1f"),
         ("retx_6g", "6G retx", ".1%"), ("late_5g", "5G late", ".2%"),
-        ("late_6g", "6G late", ".2%"), ("avg_cores", "cores", ".1f"),
+        ("late_6g", "6G late", ".2%"), ("avg_cores", "used cores", ".1f"),
+        ("moves_per_slot", "moves/slot", ".2f"),
         ("peak_harq_mb", "HARQ MB", ".2f"))
 
 
