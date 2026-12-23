@@ -15,13 +15,13 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-reference-calculation) |
-| Run the simulator | [Section 11.3](#113-slot-by-slot-simulator) |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [section 11.4](#114-several-carriers-with-different-slot-lengths) for several |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | Look up power, cost or chip data | References A and B |
 | Look up an abbreviation | [Reference D](#reference-d-abbreviations) |
 
-**Status:** this repository holds documentation, two small analytic scripts and a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator. The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2.
+**Status:** this repository holds documentation, two small analytic scripts, a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator and a [simulator for several carriers](#114-several-carriers-with-different-slot-lengths). The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2.
 
 **Quick start:** you need Python 3.9 or later and nothing else. Run these commands from the main folder of the repository. On macOS the command is usually `python3`, not `python`.
 
@@ -29,6 +29,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 git clone https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run.git
 cd HW-SW-partitioning-between-5G-and-6G-run
 python3 sim/mrss_sim.py                    # one simulation run
+python3 sim/multi_carrier.py               # several carriers on one DSP pool
 python3 -m unittest discover -s sim        # check that everything works
 ```
 
@@ -121,6 +122,7 @@ flowchart LR
 
 - **Stage 2 is where sharing helps most.** 6G starts with 3 extra cores per site instead of 30.
 - **From stage 3 the new band dominates.** It needs more than three times the cores of the shared carrier, and sharing saves 16% of the site total.
+- **The two carriers could also share their cores.** The table keeps 37 cores per sector for the new carrier. In the [multi-carrier simulator](#114-several-carriers-with-different-slot-lengths), one common pool needs about 43 cores per sector instead of 48 if a core changes its program in 2 µs. At 5 µs, this saving is gone unless some cores are pinned.
 - **From stage 2 to stage 4 the shared carrier needs no new hardware.** Only the split moves from 5G to 6G.
 
 Core and memory counts come from [section 7](#7-partition-options), at full load and with 10 GFLOPS per core. The CM column is for the shared pool. They are model results, not vendor data.
@@ -164,7 +166,7 @@ These answers come from the calculations and the simulator in this repository. T
 
 | ID | Answer so far | Based on | Still open |
 | :--- | :--- | :--- | :--- |
-| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. For separate carriers, sharing helps only if their busy hours differ. With TDD, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Simulator, Cases 1 and 9 | Real 6G cost per block, real switching time |
+| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. With TDD, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
 | **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. | Case 2 | The 6G numerology is not standardized |
 | **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. | Sections 7.4 and 8 | Bus and memory contention inside a slot |
@@ -491,6 +493,8 @@ Rules for a pool that serves carriers with different slot lengths:
 3. **Keep tasks of one RAT on the same cores** where possible, to avoid reloading program memory.
 4. **Turn off** cores that no RAT needs. At 10% load, NR FR1 needs only 1 of its 10 cores.
 
+[Section 11.4](#114-several-carriers-with-different-slot-lengths) tests the first three rules. Pieces of 2 to 4 µs work well, and pinning is useful when a switch takes about 5 µs.
+
 ### 7.4 Common memory (CM) distribution
 
 Baseband chips of this type use three memory levels. Ericsson's many-core architecture (EMCA), for example, is described in public theses as having local memory in each DSP, a common memory shared by all DSPs, and external memory [[13]](#references) [[14]](#references).
@@ -802,7 +806,7 @@ The script in section 11.2 passed 200,000 random input combinations for fixed si
 
 ### 8.10 Complex conditions
 
-The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or the simulator in section 11.3 covers them.
+The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 and 11.4) covers them.
 
 **Radio resources**
 
@@ -833,8 +837,8 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Unequal cost per block** | 6G receivers may need more work than 5G | Separate core and CM cost for each RAT | Simulator |
 | **Whole cores and banks** | Rounding can exceed the pool | Keep one core, and one bank per half, in reserve | Both |
 | **Cores moving between RATs** | A moved core loses time while it loads the other RAT's program | Keep cores with their last RAT, and plan for the lost time | Simulator |
-| **Different slot lengths** | A 125 µs RAT cannot wait for a 500 µs task | Pinned cores and tasks cut into pieces | No |
-| **Several carriers** | Each carrier has its own arbitrator, but the pool is shared | A higher-level step divides the pool between carriers first | No |
+| **Different slot lengths** | A 125 µs RAT cannot wait for a 500 µs task | Pinned cores and tasks cut into pieces | Simulator (11.4) |
+| **Several carriers** | Each carrier has its own arbitrator, but the pool is shared | A higher-level step divides the pool between carriers first | Simulator (11.4) |
 | **CM and bus contention** | Average load looks fine while a burst causes a miss | Limit bandwidth per RAT and simulate single slots | No |
 | **Heat or core loss** | The pool shrinks during operation | Protect state from section 8.7 | Script (smaller pool) |
 
@@ -847,7 +851,7 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Fairness over time** | A fair slot does not mean a fair second | Track a running balance and adjust the 6G weight | No |
 | **Gaming** | A scheduler can ask for more than it needs | Compare requests with actual use and lower the trusted demand | No |
 
-**Suggested order for simulation:** the simulator already covers HARQ, separate cost per RAT, TDD and uplink. Next, add several carriers, then uplink power, and finally beams and neighbor cells.
+**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Next, combine several carriers with TDD, then add uplink power, and finally beams and neighbor cells.
 
 ### 8.11 How RRM is shared between the 5G and 6G schedulers
 
@@ -976,7 +980,9 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | Streams S / layers L | 8 / 4 | 8 to 64 / 4 to 16 |
 | Partition scenario | P1 | P1 to P4 |
 | DSP cores per MRSS carrier | 11 | 6 to 20 |
-| Core switching time | 0 µs | 0 to 100 µs |
+| Core switching time | 0 µs | 0 to 100 µs, or 0 to 10 µs with several carriers |
+| Longest piece of DSP work | 8 µs | 2 to 16 µs |
+| Cores pinned to the shortest slot | 0 | 0 to 30 of 44 |
 | TDD pattern | DDDSU | DDDSU, DDSUU, DDDDDDDSUU |
 | Uplink load | 40% per RAT | 0% to 45% per RAT |
 | Device preparation time | 2 slots | 1 to 4 slots |
@@ -1011,6 +1017,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E7** | Scheduler exchange delay from 0 to 500 µs | RQ6 |
 | **E8** | DSP core and CM bank counts, with the arbitrator from section 8 | RQ1, RQ4 |
 | **E9** | TDD patterns and uplink load, with equal and opposite traffic | RQ1 |
+| **E10** | Separate and shared pools for carriers with different slot lengths | RQ1, RQ3 |
 
 ### 9.7 Tools
 
@@ -1020,6 +1027,7 @@ No single tool covers the whole problem, so combine levels and pass results betw
 | :--- | :--- | :--- |
 | Analytic | [Section 11](#11-reference-calculation) | First sizing and sanity checks |
 | Slot | [MRSS simulator](#113-slot-by-slot-simulator) | Arbitration, HARQ, DSP pool and CM limits |
+| Inside a slot | [Multi-carrier simulator](#114-several-carriers-with-different-slot-lengths) | DSP work of several carriers, in microseconds |
 | Link | [Sionna](https://nvlabs.github.io/sionna/) | Error rates and receiver algorithms |
 | Network | [ns-3 5G-LENA](https://5g-lena.cttc.es/) | Traffic, scheduling and per-slot load |
 | Protocol stack | [OpenAirInterface](https://openairinterface.org/) | Real 5G software and task timing |
@@ -1051,13 +1059,14 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | :--- | :--- | :--- |
 | **E1** Partition scenarios | Ready for P1 to P3 | `--experiment share` |
 | **E2** FFT and decoder placement | Calculation only | Cases 3 and 4 |
-| **E3** 6G-A and 6G-B | Calculation only, the simulator uses 30 kHz | Case 2 |
+| **E3** 6G-A and 6G-B | Partly: 6G-A on the shared carrier next to 6G-B on the new band | `sim/multi_carrier.py`, Case 2 |
 | **E4** Inline and look-aside | Calculation only | Case 4 |
 | **E5** ISAC | Calculation only | Case 5 |
 | **E6** AI on spare capacity | Calculation only | Case 6 |
 | **E7** Exchange delay | Fixed at two slots. Change `GRANT_DELAY` in the code to test others | Case 7 |
 | **E8** Core and bank counts | Ready | `--experiment pool`, `--cores`, `--banks` |
 | **E9** TDD and uplink | Ready | `--experiment tdd`, `uplink`, `tdd-share`, `tdd-switch` |
+| **E10** Several carriers | Ready, one direction | `sim/multi_carrier.py --experiment all` |
 
 ### 9.10 Calibration and validation
 
@@ -1085,7 +1094,7 @@ Each case isolates one design decision. The numbers come from the workload model
 | [6](#case-6-sharing-with-edge-ai) | Sharing with edge AI | AI must release the hardware within 26.8 µs |
 | [7](#case-7-schedulers-from-two-vendors) | Schedulers from two vendors | The same delay costs more slots on 6G-B |
 | [8](#case-8-baseband-energy-per-bit) | Baseband energy per bit | The converged site uses less than half the energy per bit |
-| [9](#case-9-lte-5g-and-6g-on-one-node) | LTE, 5G and 6G on one node | Sharing saves cores only if busy hours differ |
+| [9](#case-9-lte-5g-and-6g-on-one-node) | LTE, 5G and 6G on one node | Sharing saves cores if switching is fast or busy hours differ |
 
 ### Case 1: shared pool or separate hardware
 
@@ -1218,6 +1227,8 @@ Serial    | input 9.5 | DMA 5.2 | receiver + decoding 43.5 | sensing 21.8 | L2 1
 
 **Setup:** a three-sector site where each RAT has its own carrier: LTE 20 MHz, NR FR1 100 MHz and 6G-B 400 MHz. Unlike in Case 1, no spectrum is shared. The question is whether the DSP pool should be.
 
+The table adds up the cores as if all RATs needed them at the same moment:
+
 | Situation | LTE / 5G / 6G load | LTE / 5G / 6G cores needed | Shared pool, plus 1 for rounding |
 | :--- | :--- | ---: | ---: |
 | All at full load | 100% / 100% / 100% | 1.3 / 28.5 / 110.2 | 142 |
@@ -1229,9 +1240,11 @@ Separate pools need 2 + 29 + 111 = 142 cores, because each must handle its own f
 
 **DSP pool and CM:** at full load the site needs 3 · (0.8 + 4.7 + 4.6) = 30.4 MB of CM. LTE runs at 1,000 µs per subframe and 6G-B at 125 µs per slot, so long LTE and 5G tasks must be cut into pieces as described in [section 7.3](#73-dsp-pool-distribution).
 
-**Finding:** if all RATs can be full at the same time, a shared pool saves nothing. If 5G and 6G are busy at different hours, 120 cores are enough, which is 15% fewer. This is much less than the saving in Case 1, where both RATs use the same carrier and can never be full together. The other benefit is at night, when 126 of 142 cores can be turned off.
+**Finding:** counted this way, a shared pool saves nothing when all RATs are full together, and 15% (120 instead of 142 cores) when 5G and 6G are busy at different hours. At night, 126 of 142 cores can be turned off.
 
-**To simulate:** extend the simulator to several carriers with different slot lengths, and use measured daily traffic for each RAT.
+**What the simulator adds:** the RATs do not need their cores at the same moment. 6G-B uses them for 32 µs of every 125 µs, and LTE and 5G work fits in between. In [section 11.4](#114-several-carriers-with-different-slot-lengths), 115 shared cores give the same latency as 2 + 29 + 111 separate cores, in the same busy hour. That run has 80% new traffic on the mid-band and new-band carriers and 40% on LTE, and assumes that switching a core takes no time. Real switching time reduces this saving.
+
+**Still to simulate:** measured daily traffic for each RAT.
 
 ## 11. Reference calculation
 
@@ -1345,7 +1358,7 @@ python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
 python3 sim/mrss_sim.py --experiment all            # all tables below, about 2 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s sim                 # 30 tests, about 30 s
+python3 -m unittest discover -s sim                 # 49 tests, about 30 s
 ```
 
 **What happens in each slot**
@@ -1532,7 +1545,136 @@ With equal traffic in both directions, 50 µs per move changes the latency by le
 - **Uplink is the slower direction.** With DDDSU it has one slot in five, and each transfer waits for a report and a grant.
 - **Plan for variation.** About 10% headroom is needed if the DSP load varies by 5%.
 
-**Limits of the simulator:** one carrier and one cell. It has no users, beams, uplink power limits, control channel limits or link adaptation. Uplink uses the same modulation and layers as downlink, so its throughput is optimistic. Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
+**Limits of the simulator:** one carrier and one cell. For several carriers, see section 11.4. It has no users, beams, uplink power limits, control channel limits or link adaptation. Uplink uses the same modulation and layers as downlink, so its throughput is optimistic. Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
+
+### 11.4 Several carriers with different slot lengths
+
+[sim/multi_carrier.py](./sim/multi_carrier.py) answers a question that the simulator in 11.3 cannot: how do carriers with different slot lengths share one DSP pool? It follows the DSP work in microseconds and uses the same arbitrator, queues and HARQ.
+
+```bash
+python3 sim/multi_carrier.py                             # mid-band and new 6G band
+python3 sim/multi_carrier.py --cores 40 --piece_us 4     # change settings
+python3 sim/multi_carrier.py --split 11+37               # a separate pool per carrier
+python3 sim/multi_carrier.py --carriers mid,new,lte --sectors 3 --cores 115
+python3 sim/multi_carrier.py --experiment all            # all tables below, about 2 minutes
+```
+
+**Carriers**
+
+| Name | RATs | Slot | Blocks | Time for the DSP work of a slot | Cores at full load |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `mid` | 5G and 6G, shared through MRSS | 500 µs | 273 | 128 µs | 10 |
+| `new` | 6G only (profile 6G-B) | 125 µs | 264 | 32 µs | 37 |
+| `lte` | LTE only | 1,000 µs | 100 | 256 µs | 1 |
+
+As in section 7.3, the DSP work may take 25.6% of a slot. It starts when the slot has been received.
+
+**How the pool is shared**
+
+1. **Plan.** When a carrier decides a slot, a planner tells its arbitrator how much DSP work it may use. Each carrier has a guaranteed amount. Work that another carrier has not planned can be borrowed.
+2. **Cut.** The DSP work of each slot is cut into short pieces, 8 µs long by default.
+3. **Run.** A free core takes a piece of the job with the earliest deadline. A 125 µs slot therefore goes before a 500 µs slot, which continues in the gaps.
+4. **Check.** Work that cannot meet its deadline is dropped. Its blocks count as failed, and HARQ sends them again.
+
+```mermaid
+flowchart LR
+    LTE["LTE<br/>1,000 µs slots"] --> PL
+    MID["Mid-band, 5G and 6G<br/>500 µs slots"] --> PL
+    NEW["New band, 6G<br/>125 µs slots"] --> PL
+    PL["Planner<br/>guarantee and lending"] --> CUT["Work cut<br/>into pieces"]
+    CUT --> EDF["Earliest deadline first"]
+    EDF --> PIN["Pinned cores<br/>new band only"]
+    EDF --> COM["Common cores<br/>all carriers"]
+```
+
+**Main settings**
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--carriers`, `--sectors` | mid,new / 1 | What the site contains |
+| `--cores` | 48 | DSP cores of the whole site |
+| `--split` | – | Separate pools, one number per carrier |
+| `--pinned` | 0 | Cores that only serve the shortest slot |
+| `--piece_us` | 8 | Longest piece of work |
+| `--switch_us` | 0 | Time lost when a core changes the RAT or carrier type |
+| `--headroom` | 0 | Reserve: part of the common cores that the plan leaves free |
+| `--mid5`, `--mid6`, `--new`, `--lte` | 0.4 / 0.4 / 0.8 / 0.4 | New traffic as a share of the carrier |
+
+**Results**
+
+Average of three runs with 2 seconds of traffic each (1 second for the three-sector site). Latency is the 99th percentile. "Late slots" is the highest value of all RATs.
+
+*Separate or shared pool, one sector*
+
+| Pool | Cores | 5G mid-band | 6G mid-band | 6G new band | Late slots | Switches per ms |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate, 11 + 37 | 48 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 42 |
+| Shared | 48 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 263 |
+| Shared | 44 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 239 |
+| Shared | 40 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 223 |
+| Shared | 38 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 214 |
+| Shared | 36 | 7.0 ms | 7.8 ms | 1.9 ms | 0 | 205 |
+| Shared | 32 | 7.0 ms | 7.8 ms | **Overload** | 0 | 184 |
+
+*Length of a piece, with 2 µs lost per switch*
+
+| Longest piece | Reserve | Cores | 5G mid-band | 6G mid-band | 6G new band | Late slots | Switches per ms |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 µs | 6.25% | 40 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 237 |
+| 4 µs | 12.5% | 43 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 252 |
+| 8 µs | 25% | 50 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 281 |
+| 16 µs | 50% | 50 | 7.0 ms | 7.8 ms | **Overload** | 0 | 217 |
+| 16 µs | 50% | 74 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 273 |
+
+*Time lost per switch, with pieces of 4 µs*
+
+| Time per switch | Reserve | Cores | 5G mid-band | 6G mid-band | 6G new band | Late slots | Switches per ms |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 µs | 0% | 40 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 233 |
+| 2 µs | 0% | 40 | 7.0 ms | 7.8 ms | **Overload** | 25% | 235 |
+| 2 µs | 12.5% | 43 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 252 |
+| 5 µs | 25% | 50 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 292 |
+| 10 µs | 37.5% | 60 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 348 |
+
+*Pinned cores, with 5 µs lost per switch, pieces of 4 µs and 25% reserve*
+
+| Pinned cores | Cores in total | 5G mid-band | 6G mid-band | 6G new band | Late slots | Switches per ms |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 50 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 292 |
+| 0 | 44 | 7.0 ms | 7.8 ms | 12.4 ms | 0 | 258 |
+| 15 | 44 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 171 |
+| 25 | 44 | 7.0 ms | 7.8 ms | 1.5 ms | 0 | 112 |
+| 30 | 44 | 10.5 ms | 11.3 ms | 1.6 ms | 0 | 83 |
+
+*Three sectors with LTE, mid-band and the new band*
+
+| Pool | Cores | LTE | 5G mid-band | 6G mid-band | 6G new band | Late slots | Switches per ms |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate, 29 + 111 + 2 | 142 | 9.0 ms | 7.8 ms | 7.7 ms | 1.4 ms | 0 | 305 |
+| Shared | 142 | 9.0 ms | 7.8 ms | 7.7 ms | 1.4 ms | 0 | 658 |
+| Shared | 125 | 9.0 ms | 7.8 ms | 7.7 ms | 1.4 ms | 0 | 625 |
+| Shared | 115 | 9.0 ms | 7.8 ms | 7.7 ms | 1.4 ms | 0 | 616 |
+| Shared | 110 | 9.0 ms | 7.8 ms | 7.7 ms | 1.5 ms | 0 | 613 |
+| Shared | 100 | 9.0 ms | 7.8 ms | 7.7 ms | 5.3 ms | 0 | 637 |
+
+**Why sharing helps here.** The new band needs 37 cores, but only for 32 µs of every 125 µs. The mid-band work has 128 µs, so it fits in the gaps. This depends on how much of a slot the DSP work may take. The smallest pool that can serve both carriers at full load, calculated with the planner for pieces of 4 µs:
+
+| DSP time per slot | Separate pools | One shared pool |
+| ---: | ---: | ---: |
+| 25.6% (baseline) | 10 + 37 = 47 | 37 |
+| 51.2% | 5 + 19 = 24 | 19 |
+| 76.8% | 4 + 13 = 17 | 13 |
+| 100% | 3 + 10 = 13 | 12 |
+
+**What this shows**
+
+- **Different slot lengths can share a pool well.** In the ideal case, 38 to 40 shared cores give the same latency as 11 + 37 separate cores, even with both carriers busy.
+- **Switching time decides whether it is worth it.** The shared pool needs about 43 cores at 2 µs per switch, 50 at 5 µs and 60 at 10 µs. Separate pools need 48, so at 5 µs the saving is gone.
+- **Pinning wins part of it back.** At 5 µs per switch, 44 cores are enough if 15 to 25 of them are pinned to the new band. Too many pinned cores slow down mid-band.
+- **Short pieces need a smaller reserve.** With 2 µs per switch, a core finishes three of four 8 µs pieces in a 32 µs window, but only one of two 16 µs pieces.
+- **The reserve can be calculated.** Take the pieces that fit in the shortest window after one switch. For 4 µs pieces and 2 µs per switch, 7 of 8 fit, so the reserve is 12.5%. Without it, 25% of the new-band slots are late.
+
+**Limits:** one direction and no TDD. All slots start at the same time in all carriers and sectors. The work can be cut anywhere and spread over any number of cores, and every piece takes exactly its planned time. CM, bus load and the fixed steps before and after the DSP work are not included, so more cores may be needed in practice. The rest is as in section 11.3.
 
 ## 12. Assumptions and open points
 
@@ -1816,7 +1958,8 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | [mrss-arbitrator-design.svg](./mrss-arbitrator-design.svg) | Diagram of the arbitrator design |
 | [rrm-sharing-5g-6g.svg](./rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
-| [sim/test_mrss_sim.py](./sim/test_mrss_sim.py) | Tests for the simulator |
+| [sim/multi_carrier.py](./sim/multi_carrier.py) | Simulator for several carriers with different slot lengths |
+| [sim/test_mrss_sim.py](./sim/test_mrss_sim.py), [sim/test_multi_carrier.py](./sim/test_multi_carrier.py) | Tests for the simulators |
 | [tools/build_pdf.py](./tools/build_pdf.py) | Builds the PDF from this README |
 
 **Update the PDF** after every change to this README. This needs Google Chrome, Chromium or Edge, and an internet connection for the diagrams:
