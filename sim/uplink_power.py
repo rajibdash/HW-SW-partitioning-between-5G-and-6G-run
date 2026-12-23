@@ -42,9 +42,9 @@ def quality(sinr):
     return min(1.0, RATE_FACTOR * math.log2(1 + sinr) / FULL_RATE)
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=65536)
 def best_quality(interference):
-    """Quality for a device without a power limit. Only the interference of other beams is left."""
+    """Quality for a device without a power limit. Only the interference is left."""
     return quality(1 / interference) if interference else 1.0
 
 
@@ -73,7 +73,7 @@ class Uplink:
         """SINR of each layer if all power goes into one block.
 
         This value has no interference yet, only noise. Device.data() adds the interference
-        of other beams.
+        of other beams, and neighbors.py the one from neighbor cells.
         """
         noise = NOISE_DBM_HZ + 10 * math.log10(12 * self.spacing_khz * 1000) + NOISE_FIGURE_DB
         gain = 10 * math.log10(self.ports) + PORT_GAIN_DB
@@ -95,14 +95,16 @@ class Device:
     sinr is the SINR if all power goes into one block and no other device disturbs. With n
     blocks, each one gets 1/n of it. cap is the largest number of blocks that the scheduler
     gives to the device in one slot, and full the data that these blocks carry. angle is its
-    direction in degrees, which is only used with beams.
+    direction in degrees, which is only used with beams. floor is the downlink power from
+    neighbor cells, relative to the signal of the device. It is the same for every number of
+    blocks, because the base station sends each block with the same power.
     """
 
-    __slots__ = ("sinr", "cap", "full", "angle")
+    __slots__ = ("sinr", "cap", "full", "angle", "floor")
 
-    def __init__(self, sinr, min_quality, angle=0.0):
+    def __init__(self, sinr, min_quality, angle=0.0, floor=0.0):
         """Find the largest useful number of blocks. Every device gets at least one."""
-        self.sinr, self.angle = sinr, angle
+        self.sinr, self.angle, self.floor = sinr, angle, floor
         self.cap = max(1, int(sinr / (2 ** (min_quality * FULL_RATE / RATE_FACTOR) - 1)))
         self.full = self.data(self.cap)
 
@@ -115,6 +117,7 @@ class Device:
         """
         if not blocks:
             return 0
+        interference += self.floor
         if self.sinr >= UNLIMITED:
             return max(STEP, int(blocks * best_quality(interference) / STEP) * STEP)
         sinr = self.sinr / (blocks + used)
@@ -125,7 +128,8 @@ class Device:
     def blocks_for(self, data, most, used=0, interference=0.0):
         """Smallest number of blocks that carry the data, but not more than "most"."""
         if self.sinr >= UNLIMITED:
-            return min(most, max(1, math.ceil(data / best_quality(interference))))
+            return min(most, max(1, math.ceil(
+                data / best_quality(interference + self.floor))))
         if self.data(most, used, interference) <= data:
             return most
         low, high = 1, most

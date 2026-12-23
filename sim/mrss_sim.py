@@ -4,8 +4,9 @@
 Models one shared carrier, a two-slot arbitration delay, HARQ retransmissions,
 separate DSP and common memory (CM) costs for 5G and 6G, the time lost when a DSP core
 moves from one RAT to the other, a TDD pattern with separate downlink and uplink, and the
-limited transmit power of devices, and beams that let several devices share a block.
-Needs only standard Python (3.9 or later). See README.md, sections 11.3, 11.6 and 11.7.
+limited transmit power of devices, beams that let several devices share a block, and
+interference from neighbor cells.
+Needs only standard Python (3.9 or later). See README.md, sections 11.3 and 11.6 to 11.8.
 
 Author: Rajib Dash
 
@@ -14,6 +15,7 @@ Author: Rajib Dash
   python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3    # downlink and uplink slots
   python3 sim/mrss_sim.py --tdd DDDSU --ul_power 23    # limited power of devices
   python3 sim/mrss_sim.py --beams 2 --cores 22 --banks 24 --load5 0.7 --load6 0.7
+  python3 sim/mrss_sim.py --nb_load 0.5 --load5 0.3 --load6 0.3    # neighbor cells
   python3 sim/mrss_sim.py --experiment all         # all experiments
 """
 import argparse
@@ -29,6 +31,7 @@ from itertools import chain
 
 from beams import (SECTOR_DEG, beam_width_deg, dsp_cost, interference, memory_cost, mixed,
                    sharing_levels)
+from neighbors import Neighbors, other_rat
 from uplink_power import STEP, UNLIMITED, Device, Uplink
 
 SLOT_MS = 0.5                  # 30 kHz subcarrier spacing
@@ -86,11 +89,14 @@ class Config:
     dl_cost: float = 1.0       # DSP cost of a downlink block, relative to uplink
     dl_cm: float = 0.5         # CM cost of a downlink block: no soft values are stored
     ul_power: float = 0.0      # transmit power of a device in dBm, such as 23. 0: no limit
-    cell_m: float = 300        # cell radius in meters, only used with ul_power
+    cell_m: float = 300        # cell radius in meters, only used with ul_power or nb_load
     ul_quality: float = 0.25   # a device gets no more blocks if they carry less than this
     beams: int = 1             # devices that can share a block: 1, 2 or 4
     beam_db: float = 25        # how much weaker a device receives the beam of another one
     beam_always: int = 0       # 1: always share as much as possible, even if not needed
+    nb_load: float = 0.0       # load of the neighbor cells, 0 to 1. 0: no interference
+    nb_share6: float = 0.5     # 6G share of the carrier in the neighbor cells
+    nb_same_db: float = 3.0    # suppression of interference from the same RAT
 
 
 @dataclass(frozen=True)
@@ -440,25 +446,50 @@ class Flow:
 
 
 class DeviceFlow(Flow):
-    """Uplink traffic of one RAT, sent by devices with limited power.
+    """Traffic of one RAT in one direction, where the place of each device matters.
 
-    Why: a weak device cannot fill a slot alone, and its blocks carry less data. This changes
+    Why: a weak device cannot fill an uplink slot alone, and its blocks carry less data. In
+    downlink, neighbor cells have the same effect on devices at the cell edge. This changes
     how many blocks, and so how many DSP cores, the same traffic needs.
     How: every burst belongs to a new device at a random place. A device gets at most "cap"
     blocks per slot, and the rest of the slot goes to the next devices in the queue. Data is
     counted in full blocks as before, but a block on the radio can now carry less.
     """
 
-    def __init__(self, load, uplink, rng):
-        """uplink describes the carrier, rng places the devices."""
+    def __init__(self, load, uplink, rng, neighbors=None, neighbor_rng=None):
+        """uplink describes the carrier, rng places the devices.
+
+        uplink is None if device power is not limited, which is always so for downlink.
+        neighbors is None without interference from other cells. It has its own random stream,
+        so that the traffic and the devices are the same with and without neighbors.
+        """
         super().__init__(load)
         self.uplink, self.rng = uplink, rng
+        self.neighbors, self.neighbor_rng = neighbors, neighbor_rng
         self.reported = -1                                 # last slot of the buffer report
+
+    def device(self, angle=None):
+        """Create the device of a new burst. angle is its direction if beams are used.
+
+        In uplink, the neighbors act like more noise at the base station. A device that spreads
+        its power over more blocks suffers more. In downlink, the ratio between the own cell
+        and the neighbors is the same for every number of blocks.
+        """
+        device = self.uplink.drop(self.rng) if self.uplink else Device(UNLIMITED, 0.25)
+        if self.neighbors and self.uplink:
+            rise = 1 + self.neighbors.uplink(self.neighbor_rng, self.uplink)
+            device = Device(device.sinr / rise, self.uplink.min_quality)
+        elif self.neighbors:
+            if angle is None:
+                angle = self.neighbor_rng.uniform(-SECTOR_DEG / 2, SECTOR_DEG / 2)
+            device = Device(UNLIMITED, 0.25,
+                            floor=self.neighbors.downlink(self.neighbor_rng, angle))
+        return device
 
     def add(self, slot, rb, counted=True):
         """Put a burst in the queue, as [arrival slot, data, device]."""
         super().add(slot, rb, counted)
-        self.queue[-1].append(self.uplink.drop(self.rng))
+        self.queue[-1].append(self.device())
 
     def report(self, slot):
         """The base station learns about all bursts that arrived up to this slot."""
@@ -474,7 +505,7 @@ class DeviceFlow(Flow):
         need = prio = max(0, again - granted)
         granted, slots = max(0, granted - again), sum(1 for n in coming if n)
         for arrived, data, device in self.queue:
-            if arrived > self.reported or need >= CARRIER_RB:
+            if uplink and arrived > self.reported or need >= CARRIER_RB:
                 break                                      # unknown, or more than a slot
             total = device.total_blocks(data)
             taken = min(total, device.cap * slots, granted)
@@ -561,9 +592,10 @@ class BeamFlow(DeviceFlow):
     LOOK = 120                 # bursts at the front of the queue that are considered
     PARTNERS = 30              # items that are checked to find partners for a group
 
-    def __init__(self, load, uplink, rng, isolation_db, ports):
-        """uplink is None if device power is not limited, which is always so for downlink."""
-        super().__init__(load, uplink, rng)
+    def __init__(self, load, uplink, rng, isolation_db, ports, neighbors=None,
+                 neighbor_rng=None):
+        """isolation_db and ports describe the beams, the rest is as in DeviceFlow."""
+        super().__init__(load, uplink, rng, neighbors, neighbor_rng)
         self.isolation_db, self.width_deg = isolation_db, beam_width_deg(ports)
         self.sharing = (1, 1.0)                            # sharing in the slot to be sent
         self.dsp = 0.0                                     # its DSP work, in blocks
@@ -572,8 +604,13 @@ class BeamFlow(DeviceFlow):
     def add(self, slot, rb, counted=True):
         """Put a burst in the queue. Its device gets a random direction in the sector."""
         Flow.add(self, slot, rb, counted)
-        device = self.uplink.drop(self.rng) if self.uplink else Device(UNLIMITED, 0.25)
-        device.angle = self.rng.uniform(-SECTOR_DEG / 2, SECTOR_DEG / 2)
+        if self.uplink:
+            device = self.device()
+            device.angle = self.rng.uniform(-SECTOR_DEG / 2, SECTOR_DEG / 2)
+        else:
+            angle = self.rng.uniform(-SECTOR_DEG / 2, SECTOR_DEG / 2)
+            device = self.device(angle)
+            device.angle = angle
         self.queue[-1].append(device)
 
     def _waiting(self, known_only):
@@ -735,6 +772,40 @@ def arbitrate_beams(flows, coming, limits, first, slot, levels):
     return best
 
 
+def device_flows(flows, cfg, loads, uplink, tag="", freq_ghz=3.5, ports=64):
+    """Replace flows by the kind that power limits, beams and neighbor cells need.
+
+    Why: all three depend on the place of each device, and both simulators need the same rules.
+    How: flows without any of them stay as they are. Neighbors disturb uplink only if ul_power
+    is set, because a device without a power limit would drown any interference.
+
+    cfg is a Config, or a Site of multi_carrier.py, which has the same settings. loads are the
+    loads of the flows, and give the border between 5G and 6G in the own cell. uplink is None
+    without a power limit. tag separates the random streams of different carriers.
+    """
+    result = []
+    for f, flow in enumerate(flows):
+        limited = uplink if f >= 2 else None
+        neighbors = None
+        if cfg.nb_load and (f < 2 or limited):
+            first = f - f % 2
+            both = loads[first] + loads[first + 1]
+            own6 = loads[first + 1] / both if both else 0.5
+            # A carrier with a single RAT here has the same single RAT next door
+            theirs = cfg.nb_share6 if 0 < own6 < 1 else own6
+            neighbors = Neighbors(cfg.nb_load, cfg.cell_m, cfg.beam_db, ports, cfg.nb_same_db,
+                                  other_rat(own6, theirs)[f % 2], freq_ghz)
+        near = random.Random(f"{cfg.seed}-{tag}neighbors-{f}")
+        if cfg.beams > 1:
+            flow = BeamFlow(flow.load, limited, random.Random(f"{cfg.seed}-{tag}devices-{f}"),
+                            cfg.beam_db, ports, neighbors, near)
+        elif limited or neighbors:
+            place = random.Random(f"{cfg.seed}-{tag}devices-{RATS[f % 2]}")
+            flow = DeviceFlow(flow.load, limited, place, neighbors, near)
+        result.append(flow)
+    return result
+
+
 def percentile(hist, q):
     """Smallest value that covers the share q of a histogram {value: count}.
 
@@ -791,17 +862,13 @@ def simulate(cfg, arrivals=None, trace=None):
     flows = [Flow(cfg.load5 * share[0]), Flow(cfg.load6 * share[0])]
     if cfg.tdd:
         flows += [Flow(cfg.ul5 * share[1]), Flow(cfg.ul6 * share[1])]
-    if cfg.ul_power:
-        if not cfg.tdd:
-            raise ValueError("ul_power needs a tdd pattern, because only uplink is limited")
-        uplink = Uplink(cfg.ul_power, cfg.cell_m, cfg.ul_quality)
-        flows[2:] = [DeviceFlow(flow.load, uplink, random.Random(f"{cfg.seed}-devices-{r}"))
-                     for flow, r in zip(flows[2:], RATS)]
+    if cfg.ul_power and not cfg.tdd:
+        raise ValueError("ul_power needs a tdd pattern, because only uplink is limited")
+    if not 0 <= cfg.nb_load <= 1 or not 0 <= cfg.nb_share6 <= 1:
+        raise ValueError("nb_load and nb_share6 must be 0 to 1")
     levels = sharing_levels(cfg.beams, cfg.beam_always)
-    if cfg.beams > 1:
-        flows = [BeamFlow(flow.load, getattr(flow, "uplink", None),
-                          random.Random(f"{cfg.seed}-devices-{f}"), cfg.beam_db, 64)
-                 for f, flow in enumerate(flows)]
+    uplink = Uplink(cfg.ul_power, cfg.cell_m, cfg.ul_quality) if cfg.ul_power else None
+    flows = device_flows(flows, cfg, (cfg.load5, cfg.load6, cfg.ul5, cfg.ul6), uplink)
     shared = {}                                            # slots with their sharing
     # Blocks per slot, and (cores, useful capacity, moved cores), which are assigned slot by slot
     decided = {slot + lead for slot in range(2 * len(plan)) for lead in plan[slot % len(plan)]}
@@ -1024,6 +1091,25 @@ def experiments(base):
         "beams-isolation": ("Isolation between beams, at 160% load and 42 cores", ("beam_db",),
                             [replace(wide, load5=0.8, load6=0.8, beams=2, cores=42, beam_db=d)
                              for d in (15.0, 20.0, 25.0, 30.0)]),
+        "neighbors": ("Load of the neighbor cells", ("load5", "load6", "nb_load"),
+                      [replace(base, load5=a, load6=a, nb_load=n)
+                       for a in (0.25, 0.3, 0.35) for n in (0.0, 0.2, 0.5, 0.8)]),
+        "neighbors-border": ("Border between 5G and 6G in the neighbor cells, at 60% load",
+                             ("nb_same_db", "nb_share6"),
+                             [replace(base, load5=0.3, load6=0.3, nb_load=0.5, nb_same_db=d,
+                                      nb_share6=x)
+                              for d in (0.0, 3.0, 10.0) for x in (0.5, 0.65, 0.8, 1.0)]),
+        "neighbors-uplink": ("Neighbor cells with DDDSU and 23 dBm devices",
+                             ("cell_m", "nb_load"),
+                             [replace(base, tdd="DDDSU", load5=0.25, load6=0.25, ul5=0.15,
+                                      ul6=0.15, ul_power=23.0, cell_m=m, nb_load=n)
+                              for m in (150.0, 300.0, 500.0) for n in (0.0, 0.5, 0.8)]),
+        "neighbors-beams": ("Neighbor cells at 50% load, with beams in the own cell",
+                            ("load5", "load6", "nb_load", "beams", "cores"),
+                            [replace(wide, load5=0.4, load6=0.4, nb_load=n, beams=b, cores=c)
+                             for n, b, c in ((0.0, 1, 11), (0.5, 1, 11), (0.5, 1, 42),
+                                             (0.5, 2, 11), (0.5, 2, 20), (0.5, 2, 30),
+                                             (0.5, 2, 42))]),
     }
 
 
@@ -1038,6 +1124,7 @@ SHOW_UL = (("goodput_ul_5g_gbps", "5G UL Gbps", ".2f"), ("goodput_ul_6g_gbps", "
 SHOW_BEAMS = (("offered_5g_gbps", "5G offered", ".2f"), ("offered_6g_gbps", "6G offered", ".2f"),
               ("devices_5g", "devices/block", ".2f"), ("quality_5g", "quality", ".0%"),
               ("avg_banks", "used banks", ".1f"))
+SHOW_NEIGHBORS = (("quality_5g", "5G quality", ".0%"), ("quality_6g", "6G quality", ".0%"))
 SHOW_POWER = (("quality_ul_5g", "5G UL quality", ".0%"), ("quality_ul_6g", "6G UL quality", ".0%"))
 
 
@@ -1077,6 +1164,8 @@ def print_table(title, keys, rows):
     show = SHOW + SHOW_UL if rows[0]["tdd"] else SHOW     # with TDD, the first ones are downlink
     if any(row["beams"] > 1 for row in rows):
         show += SHOW_BEAMS
+    if any(row["nb_load"] for row in rows):
+        show += SHOW_NEIGHBORS
     if any(row["ul_power"] for row in rows):
         show += SHOW_POWER
     print(f"\n{title}\n")

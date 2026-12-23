@@ -30,7 +30,7 @@ except ImportError as error:
              "Run: pip install --only-binary :all: markdown pymupdf")
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "5G_vs_6G_Hardware_Partitioning_Combined.pdf"
+OUTPUT = ROOT / "5G_vs_6G_Hardware_Partitioning_Deployment.pdf"
 REPO = "https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/"
 AUTHOR = "Rajib Dash"
 TITLE = "Hardware partitioning between 5G vs 6G run on real deployment"

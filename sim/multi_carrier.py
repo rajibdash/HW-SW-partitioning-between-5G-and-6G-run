@@ -5,7 +5,7 @@ mrss_sim.py follows one carrier and counts whole cores per slot. This module add
 question of time: a 125 us slot and a 500 us slot need the same cores at different moments.
 It follows every piece of DSP work in microseconds and reuses the arbitrator, the queues,
 HARQ and the TDD rules from mrss_sim.py. Each carrier can have its own TDD pattern.
-Needs only standard Python (3.9 or later). See README.md, sections 11.4 to 11.7.
+Needs only standard Python (3.9 or later). See README.md, sections 11.4 to 11.8.
 
   python3 sim/multi_carrier.py                               # mid-band and new 6G band
   python3 sim/multi_carrier.py --cores 40 --piece_us 16      # change settings
@@ -28,7 +28,7 @@ from dataclasses import dataclass, fields, replace
 from types import SimpleNamespace
 
 from mrss_sim import (CARRIER_RB, CORES_PER_RB, FEEDBACK_DELAY, INFO_BITS_PER_RB, SPECIAL_DL,
-                      WINDOW_US, BeamFlow, Config, DeviceFlow, Flow, arbitrate, arbitrate_beams,
+                      WINDOW_US, Config, Flow, arbitrate, arbitrate_beams, device_flows,
                       frame, percentile)
 from mrss_sim import _largest as largest
 from beams import sharing_levels
@@ -100,10 +100,13 @@ class Site:
     ul_prep: int = 2           # slots a device needs between the grant and sending
     dl_cost: float = 1.0       # DSP work of a downlink block, relative to uplink
     ul_power: float = 0.0      # transmit power of a device in dBm, such as 23. 0: no limit
-    cell_m: float = 300        # cell radius in meters, only used with ul_power
+    cell_m: float = 300        # cell radius in meters, only used with ul_power or nb_load
     ul_quality: float = 0.25   # a device gets no more blocks if they carry less than this
     beams: int = 1             # devices that can share a block: 1, 2 or 4. Not for LTE
     beam_db: float = 25        # how much weaker a device receives the beam of another one
+    nb_load: float = 0.0       # load of the neighbor cells, 0 to 1. Not for LTE
+    nb_share6: float = 0.5     # 6G share of the carrier in the neighbor cells
+    nb_same_db: float = 3.0    # suppression of interference from the same RAT
     dir_switch: int = 0        # 1: a core also loses switch_us between downlink and uplink
     burst: float = 40          # mean size of one arrival, in resource blocks
     bler: float = 0.1          # error rate of the first transmission
@@ -418,17 +421,14 @@ class Cell:
             del self.flows[2:]
         # In sector 0, mid-band uses the same random traffic as mrss_sim.py
         tag = "" if (name, sector) == ("mid", 0) else f"{name}-{sector}-"
+        uplink = None
         if site.ul_power:
             uplink = Uplink(site.ul_power, site.cell_m, site.ul_quality, self.radio.freq_ghz,
                             15000 / self.radio.slot_us, self.radio.ports)
-            self.flows[2:] = [
-                DeviceFlow(flow.load, uplink, random.Random(f"{site.seed}-{tag}devices-{r}"))
-                for flow, r in zip(self.flows[2:], ("5G", "6G"))]
+        if name != "lte":
+            self.flows = device_flows(self.flows, site, site.loads(name), uplink, tag,
+                                      self.radio.freq_ghz, self.radio.ports)
         self.levels = sharing_levels(site.beams if name != "lte" else 1)
-        if len(self.levels) > 1:
-            self.flows = [BeamFlow(flow.load, getattr(flow, "uplink", None),
-                                   random.Random(f"{site.seed}-{tag}devices-{f}"), site.beam_db,
-                                   self.radio.ports) for f, flow in enumerate(self.flows)]
         self.shared = {}                       # slots with their sharing of blocks
         self.traffic = [random.Random(f"{site.seed}-{tag}traffic-{r}")
                         for r in ("5G", "6G", "5G-UL", "6G-UL")]
@@ -631,6 +631,8 @@ def simulate(site, arrivals=None):
         raise ValueError("piece_us must be above 0, switch_us at least 0, headroom 0 to 1")
     if site.ul_power and not (site.tdd_mid or site.tdd_new):
         raise ValueError("ul_power needs a tdd pattern, because only uplink is limited")
+    if not 0 <= site.nb_load <= 1 or not 0 <= site.nb_share6 <= 1:
+        raise ValueError("nb_load and nb_share6 must be 0 to 1")
     groups = groups_of(site, names)
     planner = Planner(site, names, groups)
     pool = Pool(groups, site.piece_us, site.switch_us)
@@ -714,7 +716,7 @@ def summary(site, cells, pool, groups, before, time_us):
 # --- Experiments ---------------------------------------------------------------
 
 def experiments(base):
-    """Experiments of README sections 11.4 to 11.7: {name: (title, columns that vary, runs)}."""
+    """Experiments of README sections 11.4 to 11.8: {name: (title, columns that vary, runs)}."""
     def pools(sizes, split, site, headroom=0.0):
         """The same site with separate pools first, then with shared pools of several sizes.
 
@@ -776,6 +778,11 @@ def experiments(base):
                   [replace(tdd, time_ms=min(base.time_ms, 600), headroom=0.0625, beams=b, cores=c,
                            mid5=0.6, mid6=0.6, new=1.2, mid5_ul=0.3, mid6_ul=0.3, new_ul=0.6)
                    for b, c in ((1, 40), (2, 40), (2, 80), (2, 120), (2, 160))]),
+        "neighbors": ("Load of the neighbor cells, with 23 dBm devices and 40 shared cores",
+                      ("nb_load",),
+                      [replace(tdd, cores=40, headroom=0.0625, mid5=0.25, mid6=0.25, new=0.5,
+                               mid5_ul=0.15, mid6_ul=0.15, new_ul=0.2, ul_power=23.0,
+                               nb_load=n) for n in (0.0, 0.2, 0.5, 0.8)]),
         "tdd-site": ("Three sectors with TDD, and LTE without", ("split", "total_cores"),
                      pools((142, 125, 119, 110), "29+111+2",
                            replace(full, tdd_mid=tdd.tdd_mid, tdd_new=tdd.tdd_new, piece_us=2.0),
@@ -814,7 +821,7 @@ def print_table(title, keys, rows):
                 show.append((f"p99_{key}_ms", key.replace("_", " ") + " p99 ms", ".2f"))
             if any(row["beams"] > 1 for row in rows):
                 show.append((f"devices_{key}", key.replace("_", " ") + " devices/block", ".2f"))
-            if "_ul_" in key and any(row["ul_power"] for row in rows):
+            if any(row["ul_power" if "_ul_" in key else "nb_load"] for row in rows):
                 show.append((f"quality_{key}", key.replace("_", " ") + " quality", ".0%"))
     for row in rows:
         row["late"] = max(v for k, v in row.items() if k.startswith("late_"))
