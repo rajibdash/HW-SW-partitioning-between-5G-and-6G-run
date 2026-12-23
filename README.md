@@ -1,7 +1,5 @@
 # Hardware partitioning between 5G Vs 6G run on real deployment
 
-Hardware partitioning between 5G and 6G splits physical compute and radio resources across shared baseband and radio units.
-
 ## Contents
 
 - [Overview](#overview)
