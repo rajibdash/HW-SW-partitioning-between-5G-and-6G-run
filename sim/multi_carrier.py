@@ -5,7 +5,7 @@ mrss_sim.py follows one carrier and counts whole cores per slot. This module add
 question of time: a 125 us slot and a 500 us slot need the same cores at different moments.
 It follows every piece of DSP work in microseconds and reuses the arbitrator, the queues,
 HARQ and the TDD rules from mrss_sim.py. Each carrier can have its own TDD pattern.
-Needs only standard Python (3.9 or later). See README.md, sections 11.4 to 11.6.
+Needs only standard Python (3.9 or later). See README.md, sections 11.4 to 11.7.
 
   python3 sim/multi_carrier.py                               # mid-band and new 6G band
   python3 sim/multi_carrier.py --cores 40 --piece_us 16      # change settings
@@ -28,8 +28,10 @@ from dataclasses import dataclass, fields, replace
 from types import SimpleNamespace
 
 from mrss_sim import (CARRIER_RB, CORES_PER_RB, FEEDBACK_DELAY, INFO_BITS_PER_RB, SPECIAL_DL,
-                      WINDOW_US, Config, DeviceFlow, Flow, arbitrate, frame, percentile)
+                      WINDOW_US, BeamFlow, Config, DeviceFlow, Flow, arbitrate, arbitrate_beams,
+                      frame, percentile)
 from mrss_sim import _largest as largest
+from beams import sharing_levels
 from uplink_power import Uplink
 
 TICK_US = 125                                  # shortest slot, all others are multiples of it
@@ -53,8 +55,8 @@ class Carrier:
     weight6: float             # guaranteed share of the second RAT
     cost: float = 1.0          # DSP work per block, relative to NR
     bits: float = 1.0          # information bits per block, relative to NR
-    freq_ghz: float = 3.5      # only used for the uplink power limit, as the next value
-    ports: int = 64
+    freq_ghz: float = 3.5      # only used for the uplink power limit
+    ports: int = 64            # antenna ports, for the uplink power limit and beams
 
     @property
     def window_us(self):
@@ -100,6 +102,8 @@ class Site:
     ul_power: float = 0.0      # transmit power of a device in dBm, such as 23. 0: no limit
     cell_m: float = 300        # cell radius in meters, only used with ul_power
     ul_quality: float = 0.25   # a device gets no more blocks if they carry less than this
+    beams: int = 1             # devices that can share a block: 1, 2 or 4. Not for LTE
+    beam_db: float = 25        # how much weaker a device receives the beam of another one
     dir_switch: int = 0        # 1: a core also loses switch_us between downlink and uplink
     burst: float = 40          # mean size of one arrival, in resource blocks
     bler: float = 0.1          # error rate of the first transmission
@@ -420,6 +424,12 @@ class Cell:
             self.flows[2:] = [
                 DeviceFlow(flow.load, uplink, random.Random(f"{site.seed}-{tag}devices-{r}"))
                 for flow, r in zip(self.flows[2:], ("5G", "6G"))]
+        self.levels = sharing_levels(site.beams if name != "lte" else 1)
+        if len(self.levels) > 1:
+            self.flows = [BeamFlow(flow.load, getattr(flow, "uplink", None),
+                                   random.Random(f"{site.seed}-{tag}devices-{f}"), site.beam_db,
+                                   self.radio.ports) for f, flow in enumerate(self.flows)]
+        self.shared = {}                       # slots with their sharing of blocks
         self.traffic = [random.Random(f"{site.seed}-{tag}traffic-{r}")
                         for r in ("5G", "6G", "5G-UL", "6G-UL")]
         self.channel = random.Random(f"{site.seed}-{tag}channel")
@@ -475,7 +485,8 @@ class Cell:
         The DSP work of downlink was already done before the slot. Uplink work is given to
         the pool here, and starts when the slot has been received.
         """
-        rb, kind, before = self.grants.pop(slot), self.frame.kind(slot), self.frame.before(slot)
+        rb, before = self.grants.pop(slot), self.frame.before(slot)
+        kind = self.shared.pop(slot, self.frame.kind(slot))
         jobs = self.ready.pop(slot, {})
         known_at = slot + FEEDBACK_DELAY
         while before and not self.frame.kind(known_at - 1).uplink:
@@ -483,16 +494,21 @@ class Cell:
         self.counted[kind.uplink] += counted
         for r in (0, 1):
             f = 2 * kind.uplink + r
-            sent = self.flows[f].send(rb[r] - self.radio.fixed[r], self.site.tb_rb)
-            blocks = sum(b.rb for b in sent) + self.radio.fixed[r]
+            flow = self.flows[f]
+            flow.sharing = kind.sharing
+            sent = flow.send(rb[r] - self.radio.fixed[r], self.site.tb_rb)
+            blocks = flow.dsp_blocks(sent) + self.radio.fixed[r]
+            flow.stat["sent"] += sum(b.rb for b in sent) * counted
+            if len(self.levels) > 1:
+                flow.stat["blocks"] += flow.width * counted
             if not blocks:
                 continue
             job = jobs[r] if before else self._work(slot, r, blocks)
             self.done.setdefault(slot + FEEDBACK_DELAY, []).append((f, job))
             for block in sent:
                 block.tx += 1
-                self.flows[f].stat["first"] += block.rb * counted * (block.tx == 1)
-                self.flows[f].stat["data"] += block.data * counted * (block.tx == 1)
+                flow.stat["first"] += block.rb * counted * (block.tx == 1)
+                flow.stat["data"] += block.data * counted * (block.tx == 1)
                 self.in_air.setdefault(known_at, []).append((f, block, job, slot))
 
     def decide(self, slot):
@@ -500,6 +516,17 @@ class Cell:
         plan = self.frame.plan
         for ahead in plan[slot % len(plan)]:
             target, kind = slot + ahead, self.frame.kind(slot + ahead)
+            budget = Budget(self, self.planner.budget(self.name, self.sector, target))
+            if len(self.levels) > 1:
+                coming = [[(g[r] - self.radio.fixed[r],
+                            self.shared[t].sharing if t in self.shared else (1, 1.0))
+                           for t, g in sorted(self.grants.items())
+                           if self.frame.kind(t).uplink == kind.uplink] for r in (0, 1)]
+                flows = self.flows[2 * kind.uplink:2 * kind.uplink + 2]
+                split, kind = arbitrate_beams(flows, coming, budget, slot % 2, kind, self.levels)
+                self.shared[target] = kind
+                self._plan(target, split, budget, kind)
+                continue
             need, prio = [], []
             for r in (0, 1):
                 flow = self.flows[2 * kind.uplink + r]
@@ -509,12 +536,14 @@ class Cell:
                 blocks, urgent = flow.demand(coming, kind.uplink)
                 need.append(blocks)
                 prio.append(urgent)
-            budget = Budget(self, self.planner.budget(self.name, self.sector, target))
-            self._grant(target, arbitrate(need, prio, budget, slot % 2, kind))
-            self.planner.planned[self.name, self.sector, target] = budget.work(
-                self.grants[target], kind)
+            self._plan(target, arbitrate(need, prio, budget, slot % 2, kind), budget, kind)
         old = slot - 2 * self.planner.reach // self.radio.slot_us - 8
         self.planner.planned.pop((self.name, self.sector, old), None)     # not needed any more
+
+    def _plan(self, slot, rb, budget, kind):
+        """Store a decided split, and tell the planner how much of the pool it uses."""
+        self._grant(slot, rb)
+        self.planner.planned[self.name, self.sector, slot] = budget.work(rb, kind)
 
     def _grant(self, slot, rb):
         """Store a split. For downlink, also order the DSP work that prepares the slot.
@@ -524,7 +553,9 @@ class Cell:
         """
         self.grants[slot] = rb
         if self.frame.before(slot):
-            self.ready[slot] = {r: self._work(slot, r, rb[r]) for r in (0, 1) if rb[r]}
+            kind = self.shared.get(slot, self.frame.kind(slot))
+            self.ready[slot] = {r: self._work(slot, r, kind.load(rb[r], self.radio.fixed[r]))
+                                for r in (0, 1) if rb[r]}
 
     def _work(self, slot, r, blocks):
         """Create the DSP job for the blocks of one RAT and give it to the pool."""
@@ -547,10 +578,12 @@ class Budget:
     def __init__(self, cell, pieces):
         """pieces is the largest amount of work for this carrier in this slot."""
         self.cfg, self.cell, self.pieces = cell.policy, cell, pieces
+        self.fixed = cell.radio.fixed
 
     def work(self, rb, slot):
         """Pieces for a split. Each RAT is rounded up, as a piece serves one RAT only."""
-        return sum(self.cell.planner.pieces(self.cell.name, n, slot) for n in rb)
+        return sum(self.cell.planner.pieces(
+            self.cell.name, slot.load(rb[r], self.fixed[r]), slot) for r in (0, 1))
 
     def fit(self, rb, slot):
         """True if the split fits the carrier and the budget."""
@@ -664,6 +697,9 @@ def summary(site, cells, pool, groups, before, time_us):
                 f"late_{key}": sum(x.stat["late"] for x in flows) / max(1, slots),
                 f"quality_{key}": sum(x.stat["data"] for x in flows)
                                   / max(1, sum(x.stat["first"] for x in flows)),
+                f"devices_{key}": (sum(x.stat["sent"] for x in flows)
+                                   / max(1, sum(x.stat["blocks"] for x in flows))
+                                   if site.beams > 1 and name != "lte" else 1.0),
                 f"balance_{key}": sum(x.offered - x.delivered - x.lost - x.backlog()
                                       for x in flows) - in_flight,
             })
@@ -678,7 +714,7 @@ def summary(site, cells, pool, groups, before, time_us):
 # --- Experiments ---------------------------------------------------------------
 
 def experiments(base):
-    """Experiments of README sections 11.4 to 11.6: {name: (title, columns that vary, runs)}."""
+    """Experiments of README sections 11.4 to 11.7: {name: (title, columns that vary, runs)}."""
     def pools(sizes, split, site, headroom=0.0):
         """The same site with separate pools first, then with shared pools of several sizes.
 
@@ -735,6 +771,11 @@ def experiments(base):
                            ul_power=p, cell_m=m)
                    for n in (0.2, 0.4) for p, m in ((0.0, 300.0), (23.0, 150.0), (23.0, 300.0),
                                                     (26.0, 300.0), (23.0, 500.0))]),
+        "beams": ("Beams on both carriers, at 120% load in downlink and 60% in uplink",
+                  ("beams", "cores"),
+                  [replace(tdd, time_ms=min(base.time_ms, 600), headroom=0.0625, beams=b, cores=c,
+                           mid5=0.6, mid6=0.6, new=1.2, mid5_ul=0.3, mid6_ul=0.3, new_ul=0.6)
+                   for b, c in ((1, 40), (2, 40), (2, 80), (2, 120), (2, 160))]),
         "tdd-site": ("Three sectors with TDD, and LTE without", ("split", "total_cores"),
                      pools((142, 125, 119, 110), "29+111+2",
                            replace(full, tdd_mid=tdd.tdd_mid, tdd_new=tdd.tdd_new, piece_us=2.0),
@@ -771,6 +812,8 @@ def print_table(title, keys, rows):
         for _, key in flows_of(name):
             if any(row[f"offered_{key}_gbps"] for row in rows):
                 show.append((f"p99_{key}_ms", key.replace("_", " ") + " p99 ms", ".2f"))
+            if any(row["beams"] > 1 for row in rows):
+                show.append((f"devices_{key}", key.replace("_", " ") + " devices/block", ".2f"))
             if "_ul_" in key and any(row["ul_power"] for row in rows):
                 show.append((f"quality_{key}", key.replace("_", " ") + " quality", ".0%"))
     for row in rows:

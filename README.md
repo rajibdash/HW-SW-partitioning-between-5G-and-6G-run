@@ -15,7 +15,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-reference-calculation) |
-| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | Look up power, cost or chip data | References A and B |
@@ -166,10 +166,10 @@ These answers come from the calculations and the simulator in this repository. T
 
 | ID | Answer so far | Based on | Still open |
 | :--- | :--- | :--- | :--- |
-| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. This also holds with TDD. On a single TDD carrier, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
+| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. This also holds with TDD. On a single TDD carrier, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. With beams, two devices per block bring up to 60% more data, but need about four times the cores. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
 | **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. In uplink, a block on the 7 GHz band is received 6 dB weaker than on mid-band, although it has four times the antenna ports. | Case 2 | The 6G numerology is not standardized |
-| **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. | Sections 7.4 and 8 | Bus and memory contention inside a slot |
+| **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. Two devices per block need about twice the memory. | Sections 7.4, 8 and 11.7 | Bus and memory contention inside a slot |
 | **RQ5** | Yes, if sensing runs in parallel and AI jobs release the hardware within 26.8 µs. | Cases 5 and 6 | Simulation of single slots with AI load |
 | **RQ6** | A 500 µs one-way delay costs 2 slots at 30 kHz and 8 slots at 120 kHz. | Case 7 | Effect on throughput and latency |
 
@@ -806,7 +806,7 @@ The script in section 11.2 passed 200,000 random input combinations for fixed si
 
 ### 8.10 Complex conditions
 
-The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 to 11.6) covers them.
+The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 to 11.7) covers them.
 
 **Radio resources**
 
@@ -826,8 +826,8 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **TDD pattern** | 5G and 6G must send and receive at the same time | One common pattern, with separate decisions for downlink and uplink slots | Simulator |
 | **Uplink grants** | Users need the grant several slots ahead | Longer lead time for uplink than for downlink | Simulator |
 | **Uplink power** | Devices near the cell edge cannot use wide allocations | Limit block count per user and give edge users the better blocks | Simulator (11.6), without choosing better blocks |
-| **Massive MIMO beams** | Both RATs share antennas and transmit power | Split power along with blocks, and test joint beams later | No |
-| **Users sharing the same blocks** | More layers raise the DSP load for the same blocks | Use the cost per block and layer, not blocks alone | No |
+| **Massive MIMO beams** | Both RATs share antennas and transmit power | Split power along with blocks, and test joint beams later | Simulator (11.7), without the power split |
+| **Users sharing the same blocks** | More layers raise the DSP load for the same blocks | Use the cost per block and layer, not blocks alone | Simulator (11.7) |
 | **Neighbor cells** | A different split next door causes interference | Align the border between neighbors on a slower timescale | No |
 
 **Compute and memory**
@@ -851,7 +851,7 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Fairness over time** | A fair slot does not mean a fair second | Track a running balance and adjust the 6G weight | No |
 | **Gaming** | A scheduler can ask for more than it needs | Compare requests with actual use and lower the trusted demand | No |
 
-**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Several carriers can also be combined with TDD, and uplink power can be limited. Next, add beams, then neighbor cells.
+**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Several carriers can also be combined with TDD, uplink power can be limited, and devices can share blocks with beams. Next, add neighbor cells.
 
 ### 8.11 How RRM is shared between the 5G and 6G schedulers
 
@@ -988,6 +988,8 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | Device preparation time | 2 slots | 1 to 4 slots |
 | Device power | No limit | 23 and 26 dBm |
 | Cell radius | 300 m | 150 to 500 m |
+| Devices per block | 1 | 1, 2, 4 |
+| Isolation between beams | 25 dB | 15 to 30 dB |
 | CM per MRSS carrier | 24 banks of 256 KB | 12 to 48 banks |
 | Soft value width | 8 bits | 4 to 8 bits |
 | Acceleration model | Inline | Inline, look-aside |
@@ -1022,6 +1024,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E10** | Separate and shared pools for carriers with different slot lengths | RQ1, RQ3 |
 | **E11** | As E10, with TDD patterns on each carrier | RQ1, RQ3 |
 | **E12** | Uplink with limited device power, for several cell sizes | RQ1, RQ3 |
+| **E13** | Several devices on the same blocks, for different core and bank counts | RQ1, RQ4 |
 
 ### 9.7 Tools
 
@@ -1073,6 +1076,7 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E10** Several carriers | Ready | `sim/multi_carrier.py --experiment pool`, `piece`, `switch`, `pinned`, `site` |
 | **E11** Several carriers with TDD | Ready | `sim/multi_carrier.py --experiment tdd`, `tdd-pattern`, `tdd-switch`, `tdd-load`, `tdd-site` |
 | **E12** Uplink power | Ready | `sim/mrss_sim.py --experiment power`, `power-load`, `power-quality`, and `sim/multi_carrier.py --experiment power` |
+| **E13** Beams | Ready | `sim/mrss_sim.py --experiment beams`, `beams-memory`, `beams-always`, `beams-isolation`, and `sim/multi_carrier.py --experiment beams` |
 
 ### 9.10 Calibration and validation
 
@@ -1362,9 +1366,9 @@ if __name__ == "__main__":
 python3 sim/mrss_sim.py                             # one run
 python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
-python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6, about 3 minutes
+python3 sim/mrss_sim.py --experiment all            # all tables below, in 11.6 and 11.7, about 8 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s sim                 # 78 tests, about a minute
+python3 -m unittest discover -s sim                 # 103 tests, about 3 minutes
 ```
 
 **What happens in each slot**
@@ -1414,6 +1418,7 @@ Example for `DDDSU`:
 | `--ul5`, `--ul6` | 0.4 | New uplink traffic as a share of the uplink slots. With a pattern, `--load5` and `--load6` are shares of the downlink. |
 | `--ul_prep` | 2 | Slots a device needs between the grant and sending |
 | `--ul_power`, `--cell_m`, `--ul_quality` | 0, 300, 0.25 | Limited device power, see [section 11.6](#116-uplink-power-limits) |
+| `--beams`, `--beam_db`, `--beam_always` | 1, 25, 0 | Devices that share blocks, see [section 11.7](#117-beams) |
 | `--dl_cost`, `--dl_cm` | 1.0, 0.5 | DSP and CM cost of a downlink block, relative to uplink |
 | `--jitter`, `--headroom` | 0 | Random variation of the DSP load, and the margin planned for it |
 | `--burst` | 40 | Mean size of one burst, in resource blocks |
@@ -1423,7 +1428,7 @@ Example for `DDDSU`:
 | `--tb_rb` | 32 | Largest transport block, in resource blocks |
 | `--slots`, `--warmup` | 10,000, 500 | Run length in 500 µs slots, and slots left out of the statistics |
 | `--seed`, `--seeds` | 1, 5 | First random seed, and number of runs to average |
-| `--experiment` | – | `share`, `cost`, `pool`, `harq`, `jitter`, `switch`, `switch-stress`, `tdd`, `uplink`, `tdd-share`, `tdd-switch` or `all` |
+| `--experiment` | – | `share`, `cost`, `pool`, `harq`, `jitter`, `switch`, `switch-stress`, `tdd`, `uplink`, `tdd-share`, `tdd-switch`, `power`, `power-load`, `power-quality`, `beams`, `beams-memory`, `beams-always`, `beams-isolation` or `all` |
 | `--csv` | – | File for all results and settings |
 
 With P3, `--cores` and `--banks` are the size of each RAT's own pool.
@@ -1552,7 +1557,7 @@ With equal traffic in both directions, 50 µs per move changes the latency by le
 - **Uplink is the slower direction.** With DDDSU it has one slot in five, and each transfer waits for a report and a grant.
 - **Plan for variation.** About 10% headroom is needed if the DSP load varies by 5%.
 
-**Limits of the simulator:** one carrier and one cell. For several carriers, see section 11.4. It has no beams, control channel limits or downlink link adaptation. Uplink uses the same modulation and layers as downlink, so its throughput is optimistic unless `--ul_power` is set ([section 11.6](#116-uplink-power-limits)). Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
+**Limits of the simulator:** one carrier and one cell. For several carriers, see section 11.4. It has no control channel limits, and beams only with `--beams` ([section 11.7](#117-beams)). Downlink quality changes only with beams. Uplink uses the same modulation and layers as downlink, so its throughput is optimistic unless `--ul_power` is set ([section 11.6](#116-uplink-power-limits)). Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
 
 ### 11.4 Several carriers with different slot lengths
 
@@ -1563,7 +1568,7 @@ python3 sim/multi_carrier.py                             # mid-band and new 6G b
 python3 sim/multi_carrier.py --cores 40 --piece_us 4     # change settings
 python3 sim/multi_carrier.py --split 11+37               # a separate pool per carrier
 python3 sim/multi_carrier.py --carriers mid,new,lte --sectors 3 --cores 115
-python3 sim/multi_carrier.py --experiment all            # all tables of 11.4 and 11.5, about 6 minutes
+python3 sim/multi_carrier.py --experiment all            # all tables of 11.4 to 11.7 for several carriers, about 7 minutes
 ```
 
 **Carriers**
@@ -1909,6 +1914,117 @@ Average of five runs on one mid-band carrier with DDDSU, and of three runs for t
 
 **Limits:** no line of sight, no movement and no interference from neighbor cells. Each burst has its own device. All devices use four layers and send at full power up to the highest quality. The number of devices per slot is not limited. Losses from the body, hands and walls are not included, so indoor devices are worse off. The error rate stays at `--bler`, because the data per block is adapted to the signal.
 
+### 11.7 Beams
+
+A base station with many antennas can send a separate beam to each device. Devices in different directions can then use the same resource blocks at the same time (multi-user MIMO). This gives more data on the same spectrum, but separating the devices needs much more DSP work and memory. Both simulators can include it:
+
+```bash
+python3 sim/mrss_sim.py --load5 0.6 --load6 0.6 --beams 2 --cores 42 --banks 22
+python3 sim/mrss_sim.py --experiment beams               # also beams-memory, beams-always, beams-isolation
+python3 sim/multi_carrier.py --experiment beams          # mid-band and the new band
+```
+
+**How it works**
+
+```mermaid
+flowchart LR
+    A["Waiting data<br/>each device has<br/>a direction"] --> B["Try a sharing level<br/>cheapest first"]
+    B --> C["Group devices<br/>in different beams"]
+    C --> D["Split blocks<br/>5G and 6G, within<br/>cores and CM"]
+    D --> E{"All data fits, or<br/>no more gain?"}
+    E -- No --> B
+    E -- Yes --> F["Use the level<br/>with the most data"]
+```
+
+1. **Direction.** Every device is in a random direction of the 120° sector. A beam is 12.8° wide with 64 antenna ports, and 6.4° with 256 ports on the new band.
+2. **Groups.** Devices of the same RAT can share blocks if they are at least one beam width apart. 5G and 6G never share a block with each other.
+3. **Interference.** Each beam leaks a little into the others. The strength of the wanted beam over one other beam is `--beam_db`. The resulting SINR gives the data per block, as in [section 11.6](#116-uplink-power-limits).
+4. **Cost.** With twice the devices, a block has twice the streams and layers. The cost follows from the formulas in section 5 and the sizes in section 7.4.
+5. **Decision.** The arbitrator can share a quarter, half, three quarters or all of the blocks. It uses the lowest level that serves all waiting data. If the hardware is the limit, it uses the level that delivers the most data. Both RATs get the same level.
+
+*Cost and gain of a shared block, compared with one device*
+
+| Devices per block | DSP work per block | CM per block | Data per device, at 25 dB | Data per block | DSP work per bit |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.0× | 1.0× | 100% | 1.0× | 1.0× |
+| 2 | 4.1× | 2.2× | 83% | 1.7× | 2.5× |
+| 4 | 17.7× | 5.1× | 67% | 2.7× | 6.6× |
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--beams` | 1 | Most devices per block: 1, 2 or 4. 1 switches beams off |
+| `--beam_db` | 25 | Isolation between two beams in dB |
+| `--beam_always` | 0 | 1 shares at the highest level even if it is not needed. For comparison only, and only in `mrss_sim.py` |
+
+**Results**
+
+Average of five runs on one mid-band carrier without TDD, and of three runs for two carriers. 100% load is one device on every block. Latency is the 99th percentile, for the slower RAT.
+
+*DSP cores, with enough CM*
+
+| Load, 5G + 6G | Most devices per block | DSP cores | Offered | Delivered | Latency | Devices per block, average | Cores used |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 120% | 1 | 11 | 2.26 Gbps | 1.64 Gbps | **Overload** | 1.0 | 10 |
+| 120% | 2 | 11 | 2.26 Gbps | 1.64 Gbps | **Overload** | 1.0 | 10 |
+| 120% | 2 | 20 | 2.26 Gbps | 1.84 Gbps | **Overload** | 1.2 | 18 |
+| 120% | 2 | 30 | 2.26 Gbps | 2.13 Gbps | **Overload** | 1.7 | 29 |
+| 120% | 2 | 42 | 2.26 Gbps | 2.26 Gbps | 4.4 ms | 1.8 | 31 |
+| 180% | 2 | 42 | 3.41 Gbps | 2.63 Gbps | **Overload** | 2.0 | 39 |
+| 180% | 4 | 42 | 3.41 Gbps | 2.63 Gbps | **Overload** | 2.0 | 39 |
+| 180% | 4 | 80 | 3.41 Gbps | 2.99 Gbps | **Overload** | 2.4 | 70 |
+| 180% | 4 | 120 | 3.41 Gbps | 3.33 Gbps | **Overload** | 3.0 | 109 |
+| 180% | 4 | 170 | 3.41 Gbps | 3.41 Gbps | 4.1 ms | 3.1 | 118 |
+
+*CM, with 120% load, two devices per block and 42 cores*
+
+| CM banks per half | 5G | 6G | Latency | Banks used |
+| :--- | ---: | ---: | ---: | ---: |
+| 11 | 0.92 Gbps | 0.78 Gbps | **Overload** | 11.0 |
+| 16 | 1.04 Gbps | 1.05 Gbps | **Overload** | 16.0 |
+| 22 | 1.13 Gbps | 1.13 Gbps | 4.4 ms | 17.6 |
+
+*Sharing only when needed, or always, with 42 cores*
+
+| Load, 5G + 6G | Sharing | Latency | Devices per block, average | Cores used |
+| :--- | ---: | ---: | ---: | ---: |
+| 40% | Off | 4.0 ms | 1.0 | 5.7 |
+| 40% | When needed | 4.0 ms | 1.1 | 7.0 |
+| 40% | Always | 4.0 ms | 1.8 | 13.2 |
+| 80% | Off | 7.5 ms | 1.0 | 9.5 |
+| 80% | When needed | 4.0 ms | 1.4 | 16.8 |
+| 80% | Always | 4.0 ms | 1.9 | 23.3 |
+
+*Isolation between the beams, with 160% load, two devices per block and 42 cores*
+
+| Isolation | Data per block and device | Delivered | Latency |
+| :--- | ---: | ---: | ---: |
+| 15 dB | 51% | 1.61 Gbps | **Overload** |
+| 20 dB | 65% | 2.12 Gbps | **Overload** |
+| 25 dB | 81% | 2.63 Gbps | **Overload** |
+| 30 dB | 96% | 3.02 Gbps | 8.3 ms |
+
+*Two carriers with TDD on one shared pool, with 120% downlink load on both and 60% uplink load*
+
+| Most devices per block | DSP cores | Mid-band downlink | New-band downlink | Mid-band uplink | New-band uplink | Late slots |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 40 | **Overload** | **Overload** | 16.8 ms | 2.8 ms | 0 |
+| 2 | 40 | 25.8 ms | **Overload** | 14.8 ms | 2.9 ms | 0 |
+| 2 | 80 | 8.0 ms | **Overload** | 15.0 ms | 2.4 ms | 0 |
+| 2 | 120 | 8.0 ms | 11.2 ms | 15.0 ms | 2.2 ms | 0 |
+| 2 | 160 | 8.0 ms | 1.4 ms | 15.0 ms | 2.0 ms | 0 |
+
+**What this shows**
+
+- **Beams move the limit from spectrum to hardware.** Two devices per block deliver up to 60% more data, but the pool grows from 11 to 42 cores.
+- **A pool sized without beams gains nothing.** With 11 cores, sharing would need more work than the cores can do. The arbitrator then leaves it off, and the result is the same as without beams.
+- **Four devices per block are expensive.** They bring twice the data of a carrier without beams, but use about 12 times the DSP work. More than 120 cores are needed for 180% load.
+- **CM has to grow too.** For 120% load, 16 banks per half are not enough and 22 are. In overload, an odd number of banks favors one RAT, because a bank always belongs to a single RAT. An even number avoids this.
+- **Share only when needed.** At 40% load, sharing all the time takes almost twice the cores for the same latency. At 80% load, sharing where needed shortens the latency from 7.5 to 4.0 ms, but uses more cores than no sharing.
+- **Good isolation saves hardware.** At 15 dB, two devices together carry no more than one device alone. With 42 cores, 160% load fits at 30 dB, but not at 25 dB.
+- **Several carriers need one large pool.** With beams on both carriers, about 120 cores carry the traffic, and 160 cores keep the new band fast. The pool without beams has 40.
+
+**Limits:** isolation is one fixed value, not a result of the antenna design or the channel. Total transmit power is not modelled, so beams that share it are too good in the downlink. Channel reports, beam search and moving devices are left out. Devices are spread evenly over the sector, while real devices are often close together. Each burst has its own device, and the DSP cost assumes that work grows exactly as in section 5. Neighbor cells do not interfere.
+
 ## 12. Assumptions and open points
 
 | Topic | What to know |
@@ -1918,7 +2034,7 @@ Average of five runs on one mid-band carrier with DDDSU, and of three runs for t
 | **Hardware efficiency** | No benchmark data is included. Rates in section 5 are requirements, not what a device delivers. |
 | **Compute power** | The specification gives a cell-site compute envelope of 100–300 W but models 450 W and 720 W of baseband power per site. Decide which limit applies before using power as a constraint. |
 | **DSP and CM sizes** | Based on an assumed 10 GFLOPS per core and 256 KB per bank. They are not figures for any Ericsson product. |
-| **Arbitrator** | A proposal built on public information. It splits whole resource blocks and leaves out beams, multi-user MIMO and neighbor-cell interference. Uplink power is included only with `--ul_power`. |
+| **Arbitrator** | A proposal built on public information. It splits whole resource blocks and leaves out neighbor-cell interference. Uplink power is included only with `--ul_power`, and beams only with `--beams`. |
 | **Control channels** | The 5G control region can take about 16% of downlink resources ([section 2.3](#23-from-dss-to-mrss)). The simulator leaves it out, so its throughput is optimistic. |
 | **Security** | Isolation between RATs, vendors and AI tenants is described in section A6 but not modelled. |
 | **Timing budget** | Design targets from the specification, not measurements. |
@@ -2193,7 +2309,8 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
 | [sim/multi_carrier.py](./sim/multi_carrier.py) | Simulator for several carriers with different slot lengths, with or without TDD |
 | [sim/uplink_power.py](./sim/uplink_power.py) | Uplink power model, used by both simulators |
-| [sim/test_mrss_sim.py](./sim/test_mrss_sim.py), [sim/test_multi_carrier.py](./sim/test_multi_carrier.py), [sim/test_uplink_power.py](./sim/test_uplink_power.py) | Tests for the simulators |
+| [sim/beams.py](./sim/beams.py) | Beam model, used by both simulators |
+| [sim/test_mrss_sim.py](./sim/test_mrss_sim.py), [sim/test_multi_carrier.py](./sim/test_multi_carrier.py), [sim/test_uplink_power.py](./sim/test_uplink_power.py), [sim/test_beams.py](./sim/test_beams.py) | Tests for the simulators |
 | [tools/build_pdf.py](./tools/build_pdf.py) | Builds the PDF from this README |
 
 **Update the PDF** after every change to this README. This needs Google Chrome, Chromium or Edge, and an internet connection for the diagrams:

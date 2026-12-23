@@ -4,8 +4,8 @@
 Models one shared carrier, a two-slot arbitration delay, HARQ retransmissions,
 separate DSP and common memory (CM) costs for 5G and 6G, the time lost when a DSP core
 moves from one RAT to the other, a TDD pattern with separate downlink and uplink, and the
-limited transmit power of devices.
-Needs only standard Python (3.9 or later). See README.md, sections 11.3 and 11.6.
+limited transmit power of devices, and beams that let several devices share a block.
+Needs only standard Python (3.9 or later). See README.md, sections 11.3, 11.6 and 11.7.
 
 Author: Rajib Dash
 
@@ -13,6 +13,7 @@ Author: Rajib Dash
   python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5  # change settings
   python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3    # downlink and uplink slots
   python3 sim/mrss_sim.py --tdd DDDSU --ul_power 23    # limited power of devices
+  python3 sim/mrss_sim.py --beams 2 --cores 22 --banks 24 --load5 0.7 --load6 0.7
   python3 sim/mrss_sim.py --experiment all         # all experiments
 """
 import argparse
@@ -24,8 +25,11 @@ import sys
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, fields, replace
+from itertools import chain
 
-from uplink_power import STEP, Uplink
+from beams import (SECTOR_DEG, beam_width_deg, dsp_cost, interference, memory_cost, mixed,
+                   sharing_levels)
+from uplink_power import STEP, UNLIMITED, Device, Uplink
 
 SLOT_MS = 0.5                  # 30 kHz subcarrier spacing
 CARRIER_RB = 273               # 100 MHz at 30 kHz
@@ -84,6 +88,9 @@ class Config:
     ul_power: float = 0.0      # transmit power of a device in dBm, such as 23. 0: no limit
     cell_m: float = 300        # cell radius in meters, only used with ul_power
     ul_quality: float = 0.25   # a device gets no more blocks if they carry less than this
+    beams: int = 1             # devices that can share a block: 1, 2 or 4
+    beam_db: float = 25        # how much weaker a device receives the beam of another one
+    beam_always: int = 0       # 1: always share as much as possible, even if not needed
 
 
 @dataclass(frozen=True)
@@ -101,6 +108,16 @@ class Slot:
     carrier: int = CARRIER_RB
     core: float = 1.0          # cost factors on top of the cost of each RAT
     bank: float = 1.0
+    sharing: tuple = (1, 1.0)  # with beams: devices per block, and part of the blocks
+
+    def load(self, rb, fixed, cost=dsp_cost):
+        """Size of rb blocks for the hardware, counted in blocks with one device.
+
+        Fixed signals are never shared. Data blocks cost more if several devices share them.
+        """
+        if self.sharing[0] == 1:
+            return rb
+        return fixed + (rb - fixed) * mixed(cost, self.sharing)
 
 
 def frame(cfg):
@@ -160,6 +177,7 @@ class Limits:
         include it, so it works as a safety margin against jitter.
         """
         self.cfg = cfg
+        self.fixed = (cfg.fixed5, cfg.fixed6)
         plan = 1 + cfg.headroom
         self.core_cost = (CORES_PER_RB * cfg.cost5 * plan, CORES_PER_RB * cfg.cost6 * plan)
         self.bank_cost = (BANKS_PER_RB * cfg.cm5, BANKS_PER_RB * cfg.cm6)
@@ -177,7 +195,8 @@ class Limits:
         o + (c - o) * (1 - l). Solving this for c gives the formula below. The tiny 1e-9 keeps
         rounding errors from adding a whole core.
         """
-        work, owned = rb * self.core_cost[rat] * slot.core, self.owned[rat]
+        blocks, owned = slot.load(rb, self.fixed[rat]), self.owned[rat]
+        work = blocks * self.core_cost[rat] * slot.core
         if self.loss and work > owned:
             work = (work - owned * self.loss) / (1 - self.loss)
         return math.ceil(work - 1e-9)
@@ -208,7 +227,8 @@ class Limits:
         A bank belongs to one RAT at a time, so that 5G and 6G never compete for the same bank.
         That is why the result is rounded up for each RAT.
         """
-        return math.ceil(rb * self.bank_cost[rat] * slot.bank - 1e-9)
+        blocks = slot.load(rb, self.fixed[rat], memory_cost)
+        return math.ceil(blocks * self.bank_cost[rat] * slot.bank - 1e-9)
 
     def fit(self, rb, slot=Slot()):
         """True if the split rb = (5G, 6G) fits the carrier, the cores and the CM banks.
@@ -334,7 +354,7 @@ class Flow:
         self.known = 0                                     # uplink blocks reported so far
         self.retx = deque()
         self.offered = self.delivered = self.lost = 0      # resource blocks, all slots
-        self.stat = dict(offered=0, delivered=0, lost=0, first=0, data=0, sent=0, late=0)
+        self.stat = dict(offered=0, delivered=0, lost=0, first=0, data=0, sent=0, blocks=0, late=0)
         self.latency = {}                                  # slots -> resource blocks
 
     def arrive(self, slot, rng, burst, counted):
@@ -380,6 +400,10 @@ class Flow:
         again, granted = self.retx_rb(), sum(coming)
         waiting = self.known if uplink else self.queued
         return max(0, again + waiting - granted), max(0, again - granted)
+
+    def dsp_blocks(self, sent):
+        """Blocks that the DSP cores must process for the data that was just sent."""
+        return sum(b.rb for b in sent)
 
     def send(self, grant, tb_rb):
         """Fill the grant and return the blocks that are sent in this slot.
@@ -507,6 +531,210 @@ class DeviceFlow(Flow):
         return out
 
 
+class Group:
+    """Devices that share the same blocks in one slot, each with its own beam.
+
+    width is the number of blocks on the carrier. members lists (item, data, blocks), where an
+    item is a failed Block or a burst [arrival slot, data, device].
+    """
+
+    __slots__ = ("width", "members", "urgent")
+
+    def __init__(self, width, members, urgent):
+        """urgent is True if the group was formed for a retransmission."""
+        self.width, self.members, self.urgent = width, members, urgent
+
+    def data(self):
+        """Data of all devices in the group."""
+        return sum(data for _, data, _ in self.members)
+
+
+class BeamFlow(DeviceFlow):
+    """Traffic of one RAT in one direction, with several devices on the same blocks.
+
+    Why: with many antennas, devices in different directions can use the same blocks.
+    How: _fill() goes through the queue and forms groups. The first waiting device leads the
+    group, and the next ones that are at least one beam width away from all members join it.
+    The same method is used to send, and to try out what a grant would bring.
+    """
+
+    LOOK = 120                 # bursts at the front of the queue that are considered
+    PARTNERS = 30              # items that are checked to find partners for a group
+
+    def __init__(self, load, uplink, rng, isolation_db, ports):
+        """uplink is None if device power is not limited, which is always so for downlink."""
+        super().__init__(load, uplink, rng)
+        self.isolation_db, self.width_deg = isolation_db, beam_width_deg(ports)
+        self.sharing = (1, 1.0)                            # sharing in the slot to be sent
+        self.dsp = 0.0                                     # its DSP work, in blocks
+        self.width = 0                                     # blocks used on the carrier
+
+    def add(self, slot, rb, counted=True):
+        """Put a burst in the queue. Its device gets a random direction in the sector."""
+        Flow.add(self, slot, rb, counted)
+        device = self.uplink.drop(self.rng) if self.uplink else Device(UNLIMITED, 0.25)
+        device.angle = self.rng.uniform(-SECTOR_DEG / 2, SECTOR_DEG / 2)
+        self.queue[-1].append(device)
+
+    def _waiting(self, known_only):
+        """Copies of the waiting items, so that a plan does not change the real queue."""
+        bursts = []
+        for burst in self.queue:
+            if len(bursts) == self.LOOK or known_only and burst[0] > self.reported:
+                break
+            bursts.append(burst[:])
+        return list(self.retx), bursts
+
+    def _fill(self, retx, bursts, grant, sharing):
+        """Fill a grant with groups of devices. Served data is taken from the lists.
+
+        sharing is (devices, part): groups of this size on a part of the blocks, and of half
+        the size on the rest. Both kinds take turns, so that this is also true if only the
+        first blocks of the plan are used later. The part is never exceeded, because the DSP
+        cores are reserved for it.
+        A retransmission keeps its size, so it sets the width of its group. Otherwise the
+        smallest need in the group does. No beam is then left empty, and the others continue
+        in the next group.
+        """
+        groups, used = [], {}
+        devices, part = sharing
+        budget, total = int(grant * part + 1e-9), grant    # blocks for the larger groups
+
+        def room(device):
+            """Blocks that a device can still use in this slot."""
+            return device.cap - used.get(device, 0)
+
+        while grant:
+            large = budget > 0 and (int(total * part + 1e-9) - budget <= part * (total - grant)
+                                    or grant <= budget)
+            most = devices if large else max(1, devices // 2)
+            space = grant if not large else min(grant, budget)
+            members, urgent = [], False
+            for i, item in enumerate(chain(retx, bursts)):
+                again = i < len(retx)
+                if members and i > self.PARTNERS or len(members) == most:
+                    break
+                limit = min(space, room(item.device if again else item[2]))
+                if members and again:                      # must fit next to the first one
+                    limit = min(limit, members[0].rb if urgent else 0)
+                if limit < (item.rb if again else 1):
+                    continue
+                angle = (item.device if again else item[2]).angle
+                if all(abs(angle - (m.device if isinstance(m, Block) else m[2]).angle)
+                       >= self.width_deg for m in members):
+                    urgent = urgent or again
+                    members.append(item)
+            if not members:
+                if large and space < grant:
+                    budget = 0                             # nothing fits, so try small groups
+                    continue
+                break
+            noise = interference(len(members), self.isolation_db)
+            if urgent:
+                width = members[0].rb
+            else:
+                width = min(m[2].blocks_for(m[1], min(space, room(m[2])), used.get(m[2], 0),
+                                            noise) for m in members)
+            served = []
+            for item in members:
+                if isinstance(item, Block):
+                    used[item.device] = used.get(item.device, 0) + item.rb
+                    retx.remove(item)
+                    served.append((item, item.data, item.rb))
+                    continue
+                device, before = item[2], used.get(item[2], 0)
+                blocks = min(width, room(device))
+                data = min(item[1], device.data(blocks, before, noise))
+                used[device] = before + blocks
+                served.append((item, data, blocks))
+                item[1] -= data
+            bursts[:] = [b for b in bursts if b[1]]
+            grant -= width
+            budget -= width * large
+            groups.append(Group(width, served, urgent))
+        return groups
+
+    def after(self, coming, uplink):
+        """What is left in the queue after the slots that are already granted.
+
+        coming lists (blocks, sharing) of these slots.
+        """
+        retx, bursts = self._waiting(uplink)
+        for blocks, sharing in coming:
+            self._fill(retx, bursts, blocks, sharing)
+        return retx, bursts
+
+    def try_out(self, left, blocks, sharing):
+        """Groups for one more slot of the given size, without changing anything."""
+        retx, bursts = left
+        return self._fill(list(retx), [b[:] for b in bursts], blocks, sharing)
+
+    def dsp_blocks(self, sent):
+        """Blocks for the DSP cores: a shared block counts with its higher cost."""
+        return self.dsp
+
+    def send(self, grant, tb_rb):
+        """Fill the grant, with the sharing that was decided for this slot."""
+        retx, bursts = self._waiting(False)
+        looked = len(bursts)
+        groups = self._fill(retx, bursts, grant, self.sharing)
+        out, self.dsp = [], 0.0
+        for group in groups:
+            self.dsp += group.width * dsp_cost(len(group.members))
+            for item, data, blocks in group.members:
+                if isinstance(item, Block):
+                    out.append(item)
+                else:
+                    out += self._pack(item[0], data, blocks, item[2], tb_rb)
+                    self.queued -= data
+        self.retx = deque(retx)
+        for _ in range(looked):
+            self.queue.popleft()
+        self.queue.extendleft(reversed(bursts))
+        self.width = sum(group.width for group in groups)
+        return out
+
+
+def arbitrate_beams(flows, coming, limits, first, slot, levels):
+    """Split a slot between 5G and 6G, and decide how many devices share the blocks.
+
+    Why: sharing brings more data per block but costs much more DSP work and memory per block.
+    If the hardware is the limit, sharing too much even reduces the data.
+    How: the levels are tried from the cheapest to the most expensive one, each time with the
+    normal arbitrator. The search ends as soon as all data fits, because less sharing needs
+    less work for the same data. It also ends when three levels in a row bring no gain, as the
+    hardware is then the limit. The level with the most data wins. Both RATs use the same
+    level, so sharing never favors one of them.
+
+    flows are the BeamFlows of the two RATs, coming their granted slots, and levels comes from
+    sharing_levels(). Returns (blocks per RAT, slot with the chosen level).
+    """
+    fixed = limits.fixed
+    left = [flow.after(granted, slot.uplink) for flow, granted in zip(flows, coming)]
+    waiting = sum(sum(b.data for b in retx) + sum(b[1] for b in bursts) for retx, bursts in left)
+    most, best, worse = -1, None, 0
+    for level in levels:
+        plan = [flow.try_out(rest, slot.carrier - sum(fixed), level)
+                for flow, rest in zip(flows, left)]
+        need = [sum(g.width for g in groups) for groups in plan]
+        prio = [sum(g.width for g in groups if g.urgent) for groups in plan]
+        shared = replace(slot, sharing=level)
+        rb = arbitrate(need, prio, limits, first, shared)
+        data = 0.0
+        for r in (0, 1):
+            blocks = rb[r] - fixed[r]
+            for group in plan[r]:
+                part = min(blocks, group.width)
+                data += group.data() * part / group.width
+                blocks -= part
+        worse += 1
+        if data > most:
+            most, best, worse = data, (rb, shared), 0
+        if data >= waiting - STEP or worse == 3:
+            break
+    return best
+
+
 def percentile(hist, q):
     """Smallest value that covers the share q of a histogram {value: count}.
 
@@ -569,6 +797,12 @@ def simulate(cfg, arrivals=None, trace=None):
         uplink = Uplink(cfg.ul_power, cfg.cell_m, cfg.ul_quality)
         flows[2:] = [DeviceFlow(flow.load, uplink, random.Random(f"{cfg.seed}-devices-{r}"))
                      for flow, r in zip(flows[2:], RATS)]
+    levels = sharing_levels(cfg.beams, cfg.beam_always)
+    if cfg.beams > 1:
+        flows = [BeamFlow(flow.load, getattr(flow, "uplink", None),
+                          random.Random(f"{cfg.seed}-devices-{f}"), cfg.beam_db, 64)
+                 for f, flow in enumerate(flows)]
+    shared = {}                                            # slots with their sharing
     # Blocks per slot, and (cores, useful capacity, moved cores), which are assigned slot by slot
     decided = {slot + lead for slot in range(2 * len(plan)) for lead in plan[slot % len(plan)]}
     grants = {slot: list(fixed) for slot in range(max(map(max, filter(None, plan))))
@@ -583,7 +817,7 @@ def simulate(cfg, arrivals=None, trace=None):
 
     for slot in range(cfg.slots):
         counted = slot >= cfg.warmup
-        now = kind(slot)
+        now = shared.pop(slot, kind(slot))
         # 1. HARQ results of an earlier slot
         for f, block, late, sent_in in in_air.pop(slot, ()):
             flow = flows[f]
@@ -624,9 +858,11 @@ def simulate(cfg, arrivals=None, trace=None):
         for r in (0, 1):
             f = first_flow + r
             flow = flows[f]
+            flow.sharing = now.sharing
             sent = flow.send(rb[r] - fixed[r], cfg.tb_rb)
             sent_rb = sum(b.rb for b in sent)
-            work = (sent_rb + fixed[r]) * CORES_PER_RB * (cfg.cost5, cfg.cost6)[r] * now.core
+            work = ((flow.dsp_blocks(sent) + fixed[r]) * CORES_PER_RB
+                    * (cfg.cost5, cfg.cost6)[r] * now.core)
             noise = max(0.0, 1 + load_rng.gauss(0, 1) * cfg.jitter)
             late = work * noise > capacity[r] + 1e-9       # the DSP work misses its deadline
             for block in sent:
@@ -635,6 +871,8 @@ def simulate(cfg, arrivals=None, trace=None):
                 flow.stat["data"] += block.data * counted * (block.tx == 1)
                 in_air.setdefault(known_at, []).append((f, block, late, slot))
             flow.stat["sent"] += sent_rb * counted
+            if cfg.beams > 1:
+                flow.stat["blocks"] += flow.width * counted
             flow.stat["late"] += late * counted
         if counted:
             used_cores += sum(cores)
@@ -650,17 +888,26 @@ def simulate(cfg, arrivals=None, trace=None):
         for ahead in plan[slot % len(plan)]:
             target = kind(slot + ahead)
             need, prio = [], []
-            for r in (0, 1):
-                flow = flows[2 * target.uplink + r]
-                # Blocks already granted for earlier slots of the same direction
-                coming = [g[r] - fixed[r] for t, g in grants.items()
-                          if kind(t).uplink == target.uplink]
-                blocks, urgent = flow.demand(coming, target.uplink)
-                need.append(blocks)
-                prio.append(urgent)
-            grants[slot + ahead] = arbitrate(need, prio, limits, slot % 2, target)
+            if cfg.beams > 1:
+                coming = [[(g[r] - fixed[r], shared[t].sharing if t in shared else (1, 1.0))
+                           for t, g in sorted(grants.items())
+                           if kind(t).uplink == target.uplink] for r in (0, 1)]
+                first_flow = 2 * target.uplink
+                grants[slot + ahead], shared[slot + ahead] = arbitrate_beams(
+                    flows[first_flow:first_flow + 2], coming, limits, slot % 2, target, levels)
+            else:
+                for r in (0, 1):
+                    flow = flows[2 * target.uplink + r]
+                    # Blocks already granted for earlier slots of the same direction
+                    coming = [g[r] - fixed[r] for t, g in grants.items()
+                              if kind(t).uplink == target.uplink]
+                    blocks, urgent = flow.demand(coming, target.uplink)
+                    need.append(blocks)
+                    prio.append(urgent)
+                grants[slot + ahead] = arbitrate(need, prio, limits, slot % 2, target)
             while next_slot in grants:
-                assigned[next_slot] = limits.commit(grants[next_slot], kind(next_slot))
+                assigned[next_slot] = limits.commit(
+                    grants[next_slot], shared.get(next_slot, kind(next_slot)))
                 next_slot += 1
         if trace is not None:
             trace.append(dict(slot=slot, uplink=now.uplink, rb=tuple(rb), cores=tuple(cores),
@@ -684,6 +931,7 @@ def simulate(cfg, arrivals=None, trace=None):
             f"loss_{name}": s["lost"] / max(1, s["lost"] + s["delivered"]),
             f"late_{name}": s["late"] / max(1, slots_of[f >= 2]),
             f"quality_{name}": s["data"] / s["first"] if s["first"] else 0.0,
+            f"devices_{name}": s["sent"] / s["blocks"] if s["blocks"] else 1.0,
             f"queue_{name}_rb": flow.backlog(),
             f"balance_{name}": flow.offered - flow.delivered - flow.lost - flow.backlog()
                                - in_flight,
@@ -706,6 +954,8 @@ def experiments(base):
     How: each configuration is a copy of base with a few changes. Options from the command line
     are part of base, so an experiment can also be run with, for example, another --burst.
     """
+    # Shorter runs for beams, because they need more computing time. CM is not the limit
+    wide = replace(base, slots=min(base.slots, 3000), warmup=min(base.warmup, 300), banks=60)
     return {
         "share": ("6G share of the traffic, at 80% total load", ("load6", "policy"),
                   [replace(base, policy=p, cores=10 if p == "P3" else 11,
@@ -759,6 +1009,21 @@ def experiments(base):
                           ("ul_quality",),
                           [replace(base, tdd="DDDSU", ul5=0.15, ul6=0.15, ul_power=23.0,
                                    ul_quality=q) for q in (0.05, 0.1, 0.25, 0.4, 0.6)]),
+        "beams": ("DSP cores with beams, at 120% and 180% load",
+                  ("load5", "load6", "beams", "cores"),
+                  [replace(wide, load5=a, load6=a, beams=b, cores=c) for a, b, c in (
+                      (0.6, 1, 11), (0.6, 2, 11), (0.6, 2, 20), (0.6, 2, 30), (0.6, 2, 42),
+                      (0.9, 2, 42), (0.9, 4, 42), (0.9, 4, 80), (0.9, 4, 120), (0.9, 4, 170))]),
+        "beams-memory": ("CM banks with beams, at 120% load and 42 cores", ("banks",),
+                         [replace(wide, load5=0.6, load6=0.6, beams=2, cores=42, banks=n)
+                          for n in (11, 16, 22)]),
+        "beams-always": ("Sharing only when needed, or always, with 42 cores",
+                         ("load5", "load6", "beams", "beam_always"),
+                         [replace(wide, load5=a, load6=a, beams=b, beam_always=w, cores=42)
+                          for a in (0.2, 0.4) for b, w in ((1, 0), (2, 0), (2, 1))]),
+        "beams-isolation": ("Isolation between beams, at 160% load and 42 cores", ("beam_db",),
+                            [replace(wide, load5=0.8, load6=0.8, beams=2, cores=42, beam_db=d)
+                             for d in (15.0, 20.0, 25.0, 30.0)]),
     }
 
 
@@ -770,6 +1035,9 @@ SHOW = (("goodput_5g_gbps", "5G Gbps", ".2f"), ("goodput_6g_gbps", "6G Gbps", ".
         ("peak_harq_mb", "HARQ MB", ".2f"))
 SHOW_UL = (("goodput_ul_5g_gbps", "5G UL Gbps", ".2f"), ("goodput_ul_6g_gbps", "6G UL Gbps", ".2f"),
            ("p99_ul_5g_ms", "5G UL p99 ms", ".1f"), ("p99_ul_6g_ms", "6G UL p99 ms", ".1f"))
+SHOW_BEAMS = (("offered_5g_gbps", "5G offered", ".2f"), ("offered_6g_gbps", "6G offered", ".2f"),
+              ("devices_5g", "devices/block", ".2f"), ("quality_5g", "quality", ".0%"),
+              ("avg_banks", "used banks", ".1f"))
 SHOW_POWER = (("quality_ul_5g", "5G UL quality", ".0%"), ("quality_ul_6g", "6G UL quality", ".0%"))
 
 
@@ -807,6 +1075,8 @@ def print_table(title, keys, rows):
     TDD pattern is used.
     """
     show = SHOW + SHOW_UL if rows[0]["tdd"] else SHOW     # with TDD, the first ones are downlink
+    if any(row["beams"] > 1 for row in rows):
+        show += SHOW_BEAMS
     if any(row["ul_power"] for row in rows):
         show += SHOW_POWER
     print(f"\n{title}\n")

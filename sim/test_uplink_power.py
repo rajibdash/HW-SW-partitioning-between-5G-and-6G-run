@@ -51,14 +51,14 @@ class RadioTest(unittest.TestCase):
     def test_signal_budget(self):
         """23 dBm with 23.06 dB antenna gain, 120 dB loss and -113.4 dBm noise is 39.5 dB.
         Four layers take 6 dB of it."""
-        snr = 10 * math.log10(Uplink(23, 300, 0.25).snr_one_block(120))
-        self.assertAlmostEqual(snr, 23 + 23.06 - 120 + 113.44 - 6.02, delta=0.02)
+        sinr = 10 * math.log10(Uplink(23, 300, 0.25).sinr_one_block(120))
+        self.assertAlmostEqual(sinr, 23 + 23.06 - 120 + 113.44 - 6.02, delta=0.02)
 
     def test_new_band_is_weaker(self):
         """At the same loss, 4 times wider blocks and 4 times more antennas cancel out."""
         mid = Uplink(23, 300, 0.25)
         new = Uplink(23, 300, 0.25, 7, 120, 256)
-        self.assertAlmostEqual(mid.snr_one_block(120), new.snr_one_block(120))
+        self.assertAlmostEqual(mid.sinr_one_block(120), new.sinr_one_block(120))
         self.assertGreater(path_loss_db(200, 7), path_loss_db(200, 3.5) + 6)
 
     def test_bad_settings(self):
@@ -81,8 +81,8 @@ class DeviceTest(unittest.TestCase):
 
     def test_blocks_for(self):
         """The number of blocks is the smallest one that carries the data."""
-        for snr in (5.0, 100.0, 3000.0):
-            device = Device(snr, 0.1)
+        for sinr in (5.0, 100.0, 3000.0):
+            device = Device(sinr, 0.1)
             for data in (0.25, 1, 3, 10):
                 blocks = device.blocks_for(data, 200)
                 if blocks < 200:
@@ -200,7 +200,7 @@ class SimulatorTest(unittest.TestCase):
     def test_same_devices_for_every_policy(self):
         """The random places depend on the seed only, so that settings can be compared."""
         uplink = Uplink(23, 300, 0.25)
-        first, second = ([uplink.drop(rng).snr for _ in range(5)]
+        first, second = ([uplink.drop(rng).sinr for _ in range(5)]
                          for rng in (random.Random("a"), random.Random("a")))
         self.assertEqual(first, second)
 
