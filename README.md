@@ -5,7 +5,7 @@
 [![Python 3.11 or later](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/cpp)
 [![Simulators need no packages](https://img.shields.io/badge/simulator_packages-none-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/sim)
-[![182 tests](https://img.shields.io/badge/tests-182-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
+[![187 tests](https://img.shields.io/badge/tests-187-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
 [![RATs: 5G and 6G](https://img.shields.io/badge/RAT-5G_%2B_6G-1d4ed8)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#12-hardware-partition-on-a-real-site)
 [![Read the PDF](https://img.shields.io/badge/docs-PDF-B91C1C)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf)
 [![Status: research](https://img.shields.io/badge/status-research-f59e0b)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#132-roadmap)
@@ -29,6 +29,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Understand the problem | Sections 1 to 3 |
 | See the complete base station hardware | [Section 6.1](#61-complete-base-station-hardware) |
 | Compare vendor platforms | [Section 6.3](#63-vendor-platforms) |
+| See how Layer 1 is divided, also with Carrier Aggregation | [Section 7.6](#76-layer-1-between-5g-and-6g-with-carrier-aggregation) |
 | Follow the design steps | [Section 6.4](#64-design-flow) |
 | Set up a simulation | Sections 4 to 9 |
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
@@ -41,7 +42,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Look up power, cost or chip data | [Reference A](#reference-a-specification) and [Reference B](#reference-b-accelerators) |
 | Look up an abbreviation | [Reference D](#reference-d-abbreviations) |
 
-**Status:** this repository holds documentation, two small analytic scripts, a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator and a [simulator for several carriers](#114-several-carriers-with-different-slot-lengths). A third simulator runs [several cells](#1111-neighbor-cells-with-their-own-arbitrator). The arbitrator also exists in [C++](#1110-arbitrator-in-c). The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2 and the decision times measured in section 11.10.
+**Status:** this repository holds documentation, two small analytic scripts, a [Layer 1 calculator](#76-layer-1-between-5g-and-6g-with-carrier-aggregation), a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator and a [simulator for several carriers](#114-several-carriers-with-different-slot-lengths). A third simulator runs [several cells](#1111-neighbor-cells-with-their-own-arbitrator). The arbitrator also exists in [C++](#1110-arbitrator-in-c). The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2 and the decision times measured in section 11.10.
 
 **Quick start:** you need Python 3.11 or later and nothing else. Only the C++ version in [section 11.10](#1110-arbitrator-in-c) also needs a compiler. `python3 --version` shows yours. The Python that comes with macOS is older, so install a newer one from [python.org](https://www.python.org/downloads/). Run these commands from the main folder of the repository. On macOS the command is usually `python3`, not `python`.
 
@@ -94,6 +95,7 @@ python3 -m unittest discover -s tests        # check that everything works
 | **Channel estimation and equalization** | Software on DSP cores | 6G methods are not final and can still change |
 | **New 6G band** | Own radio and 37 cores per sector | A common pool saves about 5 of 48 cores, but only if a core changes its program in about 2 µs |
 | **Decision in every slot** | One arbitrator for blocks, cores and memory | A decision takes at most about 2 µs in C++, and 30 µs are available |
+| **Carrier Aggregation for 6G** | Turn it on when the mid-band is full | 6G data moves to the new band, and 5G gets more mid-band blocks without extra cores |
 | **Neighbor cells** | Each cell chooses its own split first | A common split helps only with similar traffic and good receivers |
 
 **What it means for a rollout**
@@ -114,11 +116,12 @@ python3 -m unittest discover -s tests        # check that everything works
 | :--- | :--- | :--- |
 | Split of blocks, cores and memory, with TDD, uplink, beams, neighbor cells and control regions | **Simulated**, every table can be repeated | Measured values from real hardware |
 | Arbitrator | **Designed, simulated and timed in C++** | Test on a real-time baseband |
+| Layer 1 with Carrier Aggregation | **Calculated** for average load | Latency and feedback in the simulator |
 | Hardware or software for each function, sensing, edge AI | **Calculated** | Simulation inside a slot |
 | Rollout steps and vendor comparison | **Described** from public information | Trial on a real site |
 | Power and cost ([Reference A](#reference-a-specification)) | **Taken from a separate specification** | Link to the simulators, and measurements |
 
-The main question is therefore answered by a model, not proven on a real network. Some parts can still be improved here, such as sensing and edge AI in the simulator ([section 13.2](#132-roadmap)). Proof needs a finished 6G standard and measurements on real hardware.
+The main question is therefore answered by a model, not proven on a real network. Some parts can still be improved here, such as Carrier Aggregation, sensing and edge AI in the simulators ([section 13.2](#132-roadmap)). Proof needs a finished 6G standard and measurements on real hardware.
 
 **Do not mix the two kinds of numbers.** Core, memory and latency results come from the calculations and simulators here. Power and cost come from the specification in Reference A and include sales of AI capacity. Without these sales, its 6G site costs about 7.5% more over five years than a site with 5G only.
 
@@ -746,6 +749,77 @@ Example CM layout for one MRSS carrier, 24 banks of 256 KB:
 **What to watch in operation:** late slots per RAT, core and CM use, moves of the split per second, 5G latency before and after, baseband power and cabinet temperature.
 
 The steps and limits are recommendations from this study. An operator has to set the exact values.
+
+### 7.6 Layer 1 between 5G and 6G, with Carrier Aggregation
+
+Layer 1 (L1) turns radio samples into data blocks. The arbitrator divides resource blocks, and this decides how much L1 work each RAT gets. The picture shows each step, and what changes when 6G devices use both carriers at the same time:
+
+![Layer 1 processing steps divided between 5G and 6G on the mid-band and new-band carriers, and the same sector without and with Carrier Aggregation](./docs/images/l1-distribution.svg)
+
+The numbers come from [tools/l1_distribution.py](./tools/l1_distribution.py), which uses the formulas of section 5:
+
+```bash
+python3 tools/l1_distribution.py                                   # equal split, then the CA example
+python3 tools/l1_distribution.py --share6 0.1                      # only few 6G users
+python3 tools/l1_distribution.py --mid5 0.9 --mid6 0.4 --new 0.7   # another traffic mix
+```
+
+**L1 work per sector at full load**
+
+| L1 step | Runs on | 5G mid-band | 6G mid-band | 6G new band | How it is divided |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **FFT and beamforming** | Radio unit | 440 GFLOPS, common | Common | 7,046 GFLOPS | Not divided, one FFT per carrier |
+| **Fronthaul** | Optical link | 6.6 Gbps | 6.6 Gbps | 51.1 Gbps | By blocks |
+| **Samples and soft values** | Common memory | 2.4 MB | 2.4 MB | 4.6 MB | By bank, every slot |
+| **Channel estimation** | DSP pool | 0.7 cores | 0.7 cores | 5.1 cores | By core, every slot |
+| **MMSE weights** | DSP pool | 0.2 cores | 0.2 cores | 1.3 cores | By core, every slot |
+| **Equalization** | DSP pool | 3.9 cores | 3.9 cores | 30.4 cores | By core, every slot |
+| **LDPC decoding** | Fixed decoders | 0.9 Gbps | 0.9 Gbps | 7.3 Gbps | By task, 125 µs work first |
+| **All DSP steps** | DSP pool | **4.8 cores** | **4.8 cores** | **36.7 cores** | |
+
+This is for an equal split of the mid-band. With 10% 6G, 5G needs 8.6 cores and 6G 1.0. The FFT is the exception: it always covers the whole carrier, so its cost does not depend on the split. In every slot, equalization takes about 83% of the DSP work.
+
+**What Carrier Aggregation means here**
+
+With Carrier Aggregation (CA), one device uses several carriers at once. It works inside one RAT:
+
+| Case | Carriers of one device | On the example site |
+| :--- | :--- | :--- |
+| **6G CA** | 6G part of the mid-band and the new band | Possible with the hardware of section 1.2 |
+| **5G CA** | 5G part of the mid-band and a second 5G carrier | Not possible, there is only one 5G carrier. A 400 MHz FR2 carrier would add a radio, 37 DSP cores and 4.6 MB per sector |
+| **5G and 6G together** | One carrier of each RAT | This is not CA but dual connectivity. 3GPP has discussed it as a migration option [[32]](#references). Not used here |
+
+In 5G, CA is visible only from the MAC layer upwards, and each carrier keeps its own HARQ [[30]](#references). This section assumes the same for 6G. The operator group NGMN asks that MRSS supports 6G CA [[31]](#references).
+
+**What changes when CA is turned on**
+
+| Part | CA off | CA on |
+| :--- | :--- | :--- |
+| **L1 of each carrier** | Own chain per carrier | The same. A block needs the same work, whoever uses it |
+| **6G MAC scheduler** | Each device has one carrier | Divides the data of a device between both carriers |
+| **MRSS arbitrator** | Gets the 6G demand of the mid-band | Gets only the 6G demand that the new band cannot take, so 5G can get more blocks |
+| **DSP cores** | Follow the traffic of each carrier | Work moves from the shared pool to the cores of the new band |
+| **HARQ feedback** | On the same carrier | If it is sent on the mid-band, one 500 µs slot reports at least four 125 µs slots |
+| **Buffer for sent data** | Until the feedback on the same carrier | Up to four new-band slots longer, about 0.5 MB more per sector |
+| **Uplink power** | All on one carrier | Shared by both carriers. Devices at the cell edge should keep one uplink carrier |
+| **Place of the baseband** | Carriers can be in different nodes | Both carriers should be in one node, because the scheduler decides for both |
+
+**Example:** 5G needs 70% and 6G 50% of the mid-band, which is 20% too much. Other 6G devices use 50% of the new band. At least 40% of the mid-band 6G traffic comes from devices that also reach the new band.
+
+| CA for 6G | Mid-band blocks, 5G / 6G | New band used | DSP cores, 5G / 6G mid-band / 6G new band | User data, 5G / 6G | Not carried |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Off | 50% / 50% | 50% | 4.8 / 4.8 / 18.4 | 0.94 / 4.59 Gbps | 0.38 Gbps |
+| On | 70% / 30% | 55% | 6.7 / 2.9 / 20.3 | 1.32 / 4.59 Gbps | 0 |
+
+**What this shows**
+
+- **CA for 6G helps 5G.** 6G data moves to the new band, and 5G gets the free mid-band blocks. In the example, 5G carries 40% more data.
+- **A small move is enough.** 20% of the mid-band is only about 5% of the new band, because the new band carries almost four times the data.
+- **CA needs no extra DSP cores here.** The work per bit is about the same on both carriers, so the existing 11 + 37 cores are enough. The total rises only because more data is carried.
+- **One 6G device gets a higher peak rate:** 8.2 instead of 7.3 Gbps with half of the mid-band.
+- **CA does not help** if the new band is full, or if the 6G devices are outside its reach.
+
+**Limits:** this is a calculation for average load. It counts the receive work of section 5 for all data, while the transmit chain has other steps (encoding, modulation, precoding) that are not modelled. The simulators do not include CA yet, so its effect on latency and the late feedback are not tested. [Section 13.2](#132-roadmap) lists this as a next step.
 
 ## 8. MRSS arbitrator design for an Ericsson-type baseband
 
@@ -1568,7 +1642,7 @@ python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
 python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6 to 11.9, about 14 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s tests               # 182 tests, about 5 minutes
+python3 -m unittest discover -s tests               # 187 tests, about 5 minutes
 ```
 
 **What happens in each slot**
@@ -2674,6 +2748,7 @@ Average of three runs, with 11 DSP cores per cell unless a table shows another n
 | **Security** | Isolation between RATs, vendors and AI tenants is described in section A6 but not modelled. |
 | **Timing budget** | Design targets from the specification, not measurements. Only the arbitration step has been measured, on a laptop ([section 11.10](#1110-arbitrator-in-c)). |
 | **Power and cost** | Model outputs that depend on the assumptions in section A4. |
+| **Carrier Aggregation** | Calculated for average load in [section 7.6](#76-layer-1-between-5g-and-6g-with-carrier-aggregation). Not part of the simulators, and the 6G rules are assumed to be like 5G. |
 | **Not covered** | Mobility, core network performance and O-RAN interfaces. |
 
 ## 13. Future improvements
@@ -2699,11 +2774,12 @@ These steps are planned and not part of the repository yet. They are listed in t
 | :--- | :--- | :--- |
 | **1. Arbitrator on a real-time system** | Removes the interruptions seen in section 11.10 | Ten million decisions in a row stay below 30 µs |
 | **2. Neighbor cells with different loads** | In section 11.11, all cells have the same load and exchange data without delay | Busy cells next to quiet ones are compared, with a delay for the common border |
-| **3. Agent for slow control** | Adapts the sharing policy to the traffic, see section 13.3 | It beats the best fixed policy on traffic it was not trained on |
-| **4. Bus and memory timing** | Finds delays inside a slot that average load hides | Section 9.2 is simulated for single slots |
-| **5. Sensing and edge AI in the simulator** | Answers RQ5 with simulation instead of calculation | AI load is added without late radio slots |
-| **6. Neural receivers** | Tests the largest unknown in the 6G cost | Their cost per block is measured on an accelerator |
-| **7. Calibration on a test system** | Turns requirements into predictions | Section 9.10 is completed with measured values |
+| **3. Carrier Aggregation in the simulator** | One 6G queue for both carriers, with late feedback. Section 7.6 is only a calculation | Latency and cores are compared with CA on and off |
+| **4. Agent for slow control** | Adapts the sharing policy to the traffic, see section 13.3 | It beats the best fixed policy on traffic it was not trained on |
+| **5. Bus and memory timing** | Finds delays inside a slot that average load hides | Section 9.2 is simulated for single slots |
+| **6. Sensing and edge AI in the simulator** | Answers RQ5 with simulation instead of calculation | AI load is added without late radio slots |
+| **7. Neural receivers** | Tests the largest unknown in the 6G cost | Their cost per block is measured on an accelerator |
+| **8. Calibration on a test system** | Turns requirements into predictions | Section 9.10 is completed with measured values |
 
 ### 13.3 Where agents and learning fit
 
@@ -2935,6 +3011,7 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | **AMX** | Advanced Matrix Extensions, matrix instructions of Intel CPUs |
 | **BBU** | Baseband Unit |
 | **BLER** | Block error rate |
+| **CA** | Carrier Aggregation, one device uses several carriers of the same RAT |
 | **CCE** | Control channel element, the unit of control messages |
 | **CM** | Common memory, shared by the DSP cores |
 | **CORESET** | Control resource set, the region that carries control messages |
@@ -3008,6 +3085,7 @@ tools/            scripts that build the PDF, and compare and time the C++ versi
 | [docs/images/overview.svg](./docs/images/overview.svg) | Overview image at the top of this page |
 | [docs/images/gnb-hardware.svg](./docs/images/gnb-hardware.svg) | Diagram of the complete base station hardware |
 | [docs/images/vendor-platforms.svg](./docs/images/vendor-platforms.svg) | Diagram of five vendor platforms |
+| [docs/images/l1-distribution.svg](./docs/images/l1-distribution.svg) | Diagram of Layer 1 between 5G and 6G |
 | [docs/images/design-flow.svg](./docs/images/design-flow.svg) | Diagram of the design flow |
 | [docs/images/mrss-arbitrator-design.svg](./docs/images/mrss-arbitrator-design.svg) | Diagram of the arbitrator design |
 | [docs/images/rrm-sharing-5g-6g.svg](./docs/images/rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
@@ -3022,6 +3100,7 @@ tools/            scripts that build the PDF, and compare and time the C++ versi
 | [cpp/arbitrator.hpp](./cpp/arbitrator.hpp), [cpp/arbitrator.cpp](./cpp/arbitrator.cpp) | The arbitrator in C++ |
 | [cpp/main.cpp](./cpp/main.cpp) | Program that repeats or times decisions |
 | [tests/test_cpp_arbitrator.py](./tests/test_cpp_arbitrator.py) | Tests that compare the C++ version with Python |
+| [tools/l1_distribution.py](./tools/l1_distribution.py), [tests/test_l1_distribution.py](./tests/test_l1_distribution.py) | Layer 1 work of 5G and 6G, without and with Carrier Aggregation, and its tests |
 | [tools/cpp_arbitrator.py](./tools/cpp_arbitrator.py) | Builds, compares and times the C++ version |
 | [.github/workflows/tests.yml](./.github/workflows/tests.yml) | Continuous integration: GitHub compiles everything and runs all tests on each push to `main` and each pull request |
 | [pyproject.toml](./pyproject.toml), [.vscode/tasks.json](./.vscode/tasks.json) | Settings for editors: where the modules are, how to build and test |
@@ -3068,6 +3147,9 @@ The PDF replaces three earlier documents: specification v3, specification v4 and
 27. NVIDIA, [Aerial CUDA-Accelerated RAN: overview](https://docs.nvidia.com/aerial/cuda-accelerated-ran/latest/overview.html).
 28. Intel, [Xeon 6 SoC: platform and performance advantages to accelerate vRAN deployments](https://cdrdv2-public.intel.com/846187/Intel-Xeon-6-SoC-P-cores-vRAN-Brief.pdf).
 29. Samsung, [Virtualized RAN milestone for AI-native, 6G-ready networks](https://www.samsung.com/global/business/networks/insights/press-release/0203-samsung-achieves-another-industry-first-virtualized-ran-milestone-accelerating-ai-native-6g-ready-networks), 2026.
+30. 3GPP, TS 38.300: NR overall description, section 6.7, [Carrier Aggregation](https://whatthespec.net/sos/spec/nr-38300/6.7), copy of version 19.3.0.
+31. NGMN, [6G Architecture and Migration Options: An Operator View](https://www.ngmn.org/wp-content/uploads/2606_NGMN_6G_Architecture-and-Migration-Options-An-Operator-View_V1.0.pdf), 2026.
+32. Light Reading, [6G talks raise more questions about 5G migration options](https://www.lightreading.com/6g/6g-talks-raise-more-questions-about-5g-migration), 2026.
 
 ## License
 
