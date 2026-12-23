@@ -26,9 +26,9 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Look up power, cost or chip data | [Reference A](#reference-a-specification) and [Reference B](#reference-b-accelerators) |
 | Look up an abbreviation | [Reference D](#reference-d-abbreviations) |
 
-**Status:** this repository holds documentation, two small analytic scripts, a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator and a [simulator for several carriers](#114-several-carriers-with-different-slot-lengths). The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2.
+**Status:** this repository holds documentation, two small analytic scripts, a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator and a [simulator for several carriers](#114-several-carriers-with-different-slot-lengths). The arbitrator also exists in [C++](#1110-arbitrator-in-c). The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2 and the decision times measured in section 11.10.
 
-**Quick start:** you need Python 3.11 or later and nothing else. `python3 --version` shows yours. The Python that comes with macOS is older, so install a newer one from [python.org](https://www.python.org/downloads/). Run these commands from the main folder of the repository. On macOS the command is usually `python3`, not `python`.
+**Quick start:** you need Python 3.11 or later and nothing else. Only the C++ version in [section 11.10](#1110-arbitrator-in-c) also needs a compiler. `python3 --version` shows yours. The Python that comes with macOS is older, so install a newer one from [python.org](https://www.python.org/downloads/). Run these commands from the main folder of the repository. On macOS the command is usually `python3`, not `python`.
 
 ```bash
 git clone https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run.git
@@ -71,7 +71,7 @@ python3 -m unittest discover -s tests        # check that everything works
 | Objective | Measured by | Status | Where |
 | :--- | :--- | :--- | :--- |
 | **1. Size the shared hardware** | DSP cores and memory banks, compared with separate hardware | Answered by the simulators | Sections 7, 11.3 and 11.4 |
-| **2. Design the arbitrator** that divides blocks, cores and memory in every slot | No late slot, guaranteed share for each RAT, nothing left unused | Design and simulator ready, not tested on real hardware | Sections 8 and 11 |
+| **2. Design the arbitrator** that divides blocks, cores and memory in every slot | No late slot, guaranteed share for each RAT, nothing left unused | Design and simulator ready. The C++ version decides within the time budget on a laptop, not tested on baseband hardware | Sections 8 and 11 |
 | **3. Place each function** in fixed hardware or in software | Time budget and energy per bit | Calculated, not simulated | Sections 7.1 and 10 |
 | **4. Include real radio conditions** | Capacity and cores with TDD, uplink power, beams, neighbor cells and control regions | Simulated with simplified models | Sections 11.5 to 11.9 |
 | **5. Plan the rollout** from 5G only to mostly 6G | Hardware needed at each stage | Four stages calculated | Sections 1.2 and 7.5 |
@@ -212,6 +212,7 @@ These answers come from the calculations and the simulator in this repository. T
 | **RQ1**, beams | Two devices per block bring up to 60% more data, but need about four times the cores. | Section 11.7 | Real isolation between beams |
 | **RQ1**, neighbors | Neighbor cells should put the border between 5G and 6G in the same place. | Section 11.8 | Neighbors with their own arbitrator |
 | **RQ1**, control | Use the same control symbols for both RATs, unless there are many small packets. | Section 11.9 | Whether the 6G standard allows it |
+| **RQ1**, decision time | One arbitrator decision takes at most about 2 µs in C++, within its budget of 30 µs. | Section 11.10 | A real-time system, where nothing interrupts the decision |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
 | **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. In uplink, a block on the 7 GHz band is received 6 dB weaker than on mid-band, although it has four times the antenna ports. | Case 2 | The 6G numerology is not standardized |
 | **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. Two devices per block need about twice the memory. | Sections 7.4, 8 and 11.7 | Bus and memory contention inside a slot |
@@ -837,6 +838,8 @@ Proposed time budget for the decision slot (500 µs at 30 kHz):
 | 5. Check that allocations stay inside the grants | 50 µs | 400 µs |
 | Margin | 100 µs | 500 µs |
 
+Step 2 has been measured with a C++ version of the arbitrator. The hardest decision took 2 µs on a laptop ([section 11.10](#1110-arbitrator-in-c)).
+
 ### 8.6 Decision rule
 
 1. **Limit the carrier** to the blocks that the available DSP cores can process.
@@ -1154,6 +1157,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E13** | Several devices on the same blocks, for different core and bank counts | RQ1, RQ4 |
 | **E14** | Neighbor cells with different load, and with another border between 5G and 6G | RQ1, RQ3 |
 | **E15** | Separate and overlapping control regions, for different bursts and message sizes | RQ1 |
+| **E16** | Time of one arbitrator decision in C++, compared with the 30 µs budget | RQ1 |
 
 ### 9.7 Tools
 
@@ -1162,6 +1166,7 @@ No single tool covers the whole problem, so combine levels and pass results betw
 | Level | Tool | Use it for |
 | :--- | :--- | :--- |
 | Analytic | [Section 11](#11-calculations-and-simulators) | First sizing and sanity checks |
+| Decision time | [C++ arbitrator](#1110-arbitrator-in-c) | Time of one arbitrator decision |
 | Slot | [MRSS simulator](#113-slot-by-slot-simulator) | Arbitration, HARQ, DSP pool and CM limits |
 | Inside a slot | [Multi-carrier simulator](#114-several-carriers-with-different-slot-lengths) | DSP work of several carriers, in microseconds |
 | Link | [Sionna](https://nvlabs.github.io/sionna/) | Error rates and receiver algorithms |
@@ -1208,6 +1213,7 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E13** Beams | Ready | `sim/mrss_sim.py --experiment beams`, `beams-memory`, `beams-always`, `beams-isolation`, and `sim/multi_carrier.py --experiment beams` |
 | **E14** Neighbor cells | Ready | `sim/mrss_sim.py --experiment neighbors`, `neighbors-border`, `neighbors-uplink`, `neighbors-beams`, and `sim/multi_carrier.py --experiment neighbors` |
 | **E15** Control regions | Ready | `sim/mrss_sim.py --experiment control`, `control-burst`, `control-size`, `control-beams`, and `sim/multi_carrier.py --experiment control` |
+| **E16** Decision time | Ready | `tools/cpp_arbitrator.py` |
 
 ### 9.10 Calibration and validation
 
@@ -1499,7 +1505,7 @@ python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
 python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6 to 11.9, about 14 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s tests               # 141 tests, about 3 minutes
+python3 -m unittest discover -s tests               # 150 tests, about 3 minutes
 ```
 
 **What happens in each slot**
@@ -2395,6 +2401,40 @@ Average of five runs on one mid-band carrier, and of three runs for two carriers
 
 **Limits:** a control region covers the whole width of the carrier, and data never uses its free parts. The layout in [section 8.3](#83-resource-classes), where each RAT has control only on its own blocks, is not modelled separately. All messages have the same size. A device looks for its messages only in certain places, and such collisions are left out, so real regions carry fewer messages. Whether 5G and 6G can use the same symbols at all is still under discussion ([section 8.1](#81-what-ericsson-has-published)). Control messages are never lost. LTE has no control region here.
 
+### 11.10 Arbitrator in C++
+
+The simulators are written in Python, which is easy to change but slow. They show whether a split is good, not whether it can be decided in time. [cpp/arbitrator.cpp](./cpp/arbitrator.cpp) therefore contains the same decision rule in C++, and a test measures how long one decision takes. The budget is 30 µs in every slot ([section 8.5](#85-workflow-for-each-slot)).
+
+```bash
+python3 tools/cpp_arbitrator.py                          # build, compare and time, about 1 minute
+python3 -m unittest tests.test_cpp_arbitrator            # tests of the C++ version only
+```
+
+This needs a C++17 compiler (g++ or clang++). On macOS, `xcode-select --install` provides one. Without a compiler, the tests are skipped and everything else still works.
+
+**What is compared:** 100,000 decisions, taken from random settings and from simulator runs. Both versions must return the same blocks, cores, memory banks and core owners. All results are equal.
+
+**What is timed:** one complete decision, which means the split of the blocks and the assignment of cores and banks. Times in microseconds:
+
+| Decisions | Python, median / slowest | C++, median / slowest | C++ with cold caches, median | C++ over 30 µs, with interruptions |
+| :--- | ---: | ---: | ---: | ---: |
+| Random settings | 239 / 714 | 1.0 / 2.0 | 1.8 | 446 of 1,000,000 |
+| Normal load | 28 / 105 | 0.3 / 0.4 | 0.5 | 57 of 1,000,000 |
+| Overload | 37 / 110 | 0.4 / 0.4 | 0.7 | 111 of 1,000,000 |
+| TDD, moving cores | 60 / 154 | 0.5 / 1.0 | 1.0 | 143 of 1,000,000 |
+| Beams | 210 / 509 | 0.8 / 1.3 | 1.4 | 163 of 1,000,000 |
+
+Measured on a laptop with an Intel Core i5-8279U (2.4 GHz), macOS and Apple clang 17. "Slowest" is the hardest decision without interruptions: each one is repeated, and its fastest time counts. "Cold caches" means that other data fills the processor caches before each decision, as other work would do in a real slot.
+
+**What this shows**
+
+- **The rule fits the budget.** The hardest decision takes 2.0 µs, about 15 times less than 30 µs. The arbitrator needs only a small part of one CPU core.
+- **The work is limited in advance.** A decision tests whether a split fits the hardware at most 211 times, whatever the schedulers report. The most seen here is 119. This count does not depend on the computer.
+- **The operating system is the real risk.** In up to 0.05% of the cases, a decision took longer than 30 µs because the system interrupted the program. The longest pause was 9.5 ms, or 19 slots. A real arbitrator needs a CPU core of its own and a real-time operating system.
+- **Python would be too slow.** Even at normal load, its median uses almost the whole budget.
+
+**Limits:** this is a laptop and not a baseband processor, so the times are a first indication. Collecting reports and sending grants are separate steps in section 8.5 and are not included. With beams, the simulator tries up to nine ways to share blocks in each slot. Each try needs one decision like those above, plus an estimate of the data it would carry. That search is not part of the C++ version. The checks and fallback states of [section 8.7](#87-operating-states-and-faults) are not included either, except that faulty input is refused.
+
 ## 12. Assumptions and open points
 
 | Topic | What to know |
@@ -2407,7 +2447,7 @@ Average of five runs on one mid-band carrier, and of three runs for two carriers
 | **Arbitrator** | A proposal built on public information. It splits whole resource blocks. Uplink power is included only with `--ul_power`, beams only with `--beams`, and neighbor cells only with `--nb_load`. |
 | **Control channels** | The 5G control region can take about 16% of downlink resources ([section 2.3](#23-from-dss-to-mrss)). The simulator includes control regions only with `--ctrl5` and `--ctrl6`. Results without them are optimistic. |
 | **Security** | Isolation between RATs, vendors and AI tenants is described in section A6 but not modelled. |
-| **Timing budget** | Design targets from the specification, not measurements. |
+| **Timing budget** | Design targets from the specification, not measurements. Only the arbitration step has been measured, on a laptop ([section 11.10](#1110-arbitrator-in-c)). |
 | **Power and cost** | Model outputs that depend on the assumptions in section A4. |
 | **Not covered** | Mobility, core network performance and O-RAN interfaces. |
 
@@ -2432,7 +2472,7 @@ These steps are planned and not part of the repository yet. They are listed in t
 
 | Step | What it adds | Finished when |
 | :--- | :--- | :--- |
-| **1. Arbitrator in C++** | Shows whether a decision fits the 30 µs budget of section 8.5 | It gives the same splits as the Python version, and its slowest decision is measured |
+| **1. Arbitrator on a real-time system** | Removes the interruptions seen in section 11.10 | Ten million decisions in a row stay below 30 µs |
 | **2. Neighbor cells with their own arbitrator** | Lets cells align the border between 5G and 6G, see section 11.8 | Aligned and free borders are compared over time |
 | **3. Agent for slow control** | Adapts the sharing policy to the traffic, see section 13.3 | It beats the best fixed policy on traffic it was not trained on |
 | **4. Bus and memory timing** | Finds delays inside a slot that average load hides | Section 9.2 is simulated for single slots |
@@ -2731,8 +2771,9 @@ README.md         this document
 docs/             the PDF version, and the diagrams in docs/images/
 sim/              the two simulators
 sim/models/       radio models that both simulators use
-tests/            tests, one file per simulator and model
-tools/            script that builds the PDF
+cpp/              the arbitrator in C++
+tests/            tests, one file per simulator and model, and one for the C++ version
+tools/            scripts that build the PDF, and compare and time the C++ version
 ```
 
 | File | Contents |
@@ -2751,6 +2792,10 @@ tools/            script that builds the PDF
 | [sim/models/neighbors.py](./sim/models/neighbors.py) | Interference from neighbor cells, used by both simulators |
 | [sim/models/control.py](./sim/models/control.py) | Control regions, used by both simulators |
 | [tests/test_mrss_sim.py](./tests/test_mrss_sim.py), [tests/test_multi_carrier.py](./tests/test_multi_carrier.py), [tests/test_uplink_power.py](./tests/test_uplink_power.py), [tests/test_beams.py](./tests/test_beams.py), [tests/test_neighbors.py](./tests/test_neighbors.py), [tests/test_control.py](./tests/test_control.py) | Tests for the simulators |
+| [cpp/arbitrator.hpp](./cpp/arbitrator.hpp), [cpp/arbitrator.cpp](./cpp/arbitrator.cpp) | The arbitrator in C++ |
+| [cpp/main.cpp](./cpp/main.cpp) | Program that repeats or times decisions |
+| [tests/test_cpp_arbitrator.py](./tests/test_cpp_arbitrator.py) | Tests that compare the C++ version with Python |
+| [tools/cpp_arbitrator.py](./tools/cpp_arbitrator.py) | Builds, compares and times the C++ version |
 | [tools/build_pdf.py](./tools/build_pdf.py) | Builds the PDF from this README |
 
 **Update the PDF** after every change to this README. This needs Google Chrome, Chromium or Edge, and an internet connection for the diagrams:
