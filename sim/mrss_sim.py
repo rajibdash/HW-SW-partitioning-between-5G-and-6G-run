@@ -3,14 +3,16 @@
 
 Models one shared carrier, a two-slot arbitration delay, HARQ retransmissions,
 separate DSP and common memory (CM) costs for 5G and 6G, the time lost when a DSP core
-moves from one RAT to the other, and a TDD pattern with separate downlink and uplink.
-Needs only standard Python (3.9 or later). See README.md, section 11.3.
+moves from one RAT to the other, a TDD pattern with separate downlink and uplink, and the
+limited transmit power of devices.
+Needs only standard Python (3.9 or later). See README.md, sections 11.3 and 11.6.
 
 Author: Rajib Dash
 
   python3 sim/mrss_sim.py                          # one run with default settings
   python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5  # change settings
   python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3    # downlink and uplink slots
+  python3 sim/mrss_sim.py --tdd DDDSU --ul_power 23    # limited power of devices
   python3 sim/mrss_sim.py --experiment all         # all experiments
 """
 import argparse
@@ -22,6 +24,8 @@ import sys
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, fields, replace
+
+from uplink_power import STEP, Uplink
 
 SLOT_MS = 0.5                  # 30 kHz subcarrier spacing
 CARRIER_RB = 273               # 100 MHz at 30 kHz
@@ -77,6 +81,9 @@ class Config:
     ul_prep: int = 2           # slots a device needs between the grant and sending
     dl_cost: float = 1.0       # DSP cost of a downlink block, relative to uplink
     dl_cm: float = 0.5         # CM cost of a downlink block: no soft values are stored
+    ul_power: float = 0.0      # transmit power of a device in dBm, such as 23. 0: no limit
+    cell_m: float = 300        # cell radius in meters, only used with ul_power
+    ul_quality: float = 0.25   # a device gets no more blocks if they carry less than this
 
 
 @dataclass(frozen=True)
@@ -296,15 +303,18 @@ class Block:
     """One HARQ transport block, the unit that is sent, checked and repeated.
 
     parts lists (arrival slot, resource blocks), because one block can carry data that arrived
-    at different times. This is needed for the latency of each part. rb is the size and tx
-    counts the transmissions. __slots__ saves memory, as a run creates many blocks.
+    at different times. This is needed for the latency of each part. data is the sum of the
+    parts and tx counts the transmissions. rb is the size on the radio. It is larger than data
+    if a device has too little power for full quality. device is only set in this case.
+    __slots__ saves memory, as a run creates many blocks.
     """
 
-    __slots__ = ("parts", "rb", "tx")
+    __slots__ = ("parts", "data", "rb", "tx", "device")
 
-    def __init__(self, parts):
+    def __init__(self, parts, rb=None, device=None):
         """Create a block that has not been sent yet."""
-        self.parts, self.rb, self.tx = parts, sum(n for _, n in parts), 0
+        self.parts, self.data, self.tx = parts, sum(n for _, n in parts), 0
+        self.rb, self.device = self.data if rb is None else rb, device
 
 
 class Flow:
@@ -324,7 +334,7 @@ class Flow:
         self.known = 0                                     # uplink blocks reported so far
         self.retx = deque()
         self.offered = self.delivered = self.lost = 0      # resource blocks, all slots
-        self.stat = dict(offered=0, delivered=0, lost=0, first=0, sent=0, late=0, active=0)
+        self.stat = dict(offered=0, delivered=0, lost=0, first=0, data=0, sent=0, late=0)
         self.latency = {}                                  # slots -> resource blocks
 
     def arrive(self, slot, rng, burst, counted):
@@ -352,6 +362,24 @@ class Flow:
     def retx_rb(self):
         """Blocks that wait for a retransmission. They are priority demand."""
         return sum(b.rb for b in self.retx)
+
+    def backlog(self):
+        """All data that still has to be sent, new or again."""
+        return self.queued + sum(b.data for b in self.retx)
+
+    def report(self, slot):
+        """Uplink: the base station learns about the data that arrived up to this slot."""
+        self.known = self.queued
+
+    def demand(self, coming, uplink):
+        """Blocks that the flow needs in one more slot, as (all, retransmissions only).
+
+        coming lists the blocks that were already granted in other slots. For uplink, only
+        the data from the last buffer report is known.
+        """
+        again, granted = self.retx_rb(), sum(coming)
+        waiting = self.known if uplink else self.queued
+        return max(0, again + waiting - granted), max(0, again - granted)
 
     def send(self, grant, tb_rb):
         """Fill the grant and return the blocks that are sent in this slot.
@@ -384,6 +412,98 @@ class Flow:
             self.known = max(0, self.known - block.rb)
             grant -= block.rb
             out.append(block)
+        return out
+
+
+class DeviceFlow(Flow):
+    """Uplink traffic of one RAT, sent by devices with limited power.
+
+    Why: a weak device cannot fill a slot alone, and its blocks carry less data. This changes
+    how many blocks, and so how many DSP cores, the same traffic needs.
+    How: every burst belongs to a new device at a random place. A device gets at most "cap"
+    blocks per slot, and the rest of the slot goes to the next devices in the queue. Data is
+    counted in full blocks as before, but a block on the radio can now carry less.
+    """
+
+    def __init__(self, load, uplink, rng):
+        """uplink describes the carrier, rng places the devices."""
+        super().__init__(load)
+        self.uplink, self.rng = uplink, rng
+        self.reported = -1                                 # last slot of the buffer report
+
+    def add(self, slot, rb, counted=True):
+        """Put a burst in the queue, as [arrival slot, data, device]."""
+        super().add(slot, rb, counted)
+        self.queue[-1].append(self.uplink.drop(self.rng))
+
+    def report(self, slot):
+        """The base station learns about all bursts that arrived up to this slot."""
+        self.reported = slot
+
+    def demand(self, coming, uplink):
+        """Blocks needed in one more slot. See Flow.demand().
+
+        Each device can use only cap blocks in a slot. Slots that are already granted are
+        therefore first filled with the devices at the front of the queue.
+        """
+        again, granted = self.retx_rb(), sum(coming)
+        need = prio = max(0, again - granted)
+        granted, slots = max(0, granted - again), sum(1 for n in coming if n)
+        for arrived, data, device in self.queue:
+            if arrived > self.reported or need >= CARRIER_RB:
+                break                                      # unknown, or more than a slot
+            total = device.total_blocks(data)
+            taken = min(total, device.cap * slots, granted)
+            granted -= taken
+            need += min(total - taken, device.cap)
+        return need, prio
+
+    def send(self, grant, tb_rb):
+        """Fill the grant, retransmissions first, and return the blocks that are sent.
+
+        Each device stays within its cap. All its blocks in a slot have the same quality,
+        because it spreads its power evenly.
+        """
+        out, waiting, used = [], deque(), {}
+        for block in self.retx:
+            before = used.get(block.device, 0)
+            if block.rb <= grant and (not before or before + block.rb <= block.device.cap):
+                grant -= block.rb
+                used[block.device] = before + block.rb
+                out.append(block)
+            else:
+                waiting.append(block)
+        self.retx = waiting
+        later = []                                         # bursts that are not finished
+        while grant and self.queue:
+            burst = self.queue.popleft()
+            arrived, data, device = burst
+            before = used.get(device, 0)
+            most = min(grant, device.cap - before)
+            if most > 0:
+                blocks = device.blocks_for(data, most, before)
+                data = min(data, device.data(blocks, before))
+                grant -= blocks
+                self.queued -= data
+                burst[1] -= data
+                out += self._pack(arrived, data, blocks, device, tb_rb)
+            if burst[1]:
+                later.append(burst)
+        self.queue.extendleft(reversed(later))
+        return out
+
+    @staticmethod
+    def _pack(arrived, data, blocks, device, tb_rb):
+        """Divide the data of a device over transport blocks of at most tb_rb blocks."""
+        out, sizes = [], [tb_rb] * (blocks // tb_rb)
+        if blocks % tb_rb:
+            sizes.append(blocks % tb_rb)
+        share = data / blocks
+        for i, size in enumerate(sizes):
+            last = i == len(sizes) - 1
+            part = data if last else int(size * share / STEP) * STEP
+            out.append(Block([(arrived, part)], size, device))
+            data -= part
         return out
 
 
@@ -443,6 +563,12 @@ def simulate(cfg, arrivals=None, trace=None):
     flows = [Flow(cfg.load5 * share[0]), Flow(cfg.load6 * share[0])]
     if cfg.tdd:
         flows += [Flow(cfg.ul5 * share[1]), Flow(cfg.ul6 * share[1])]
+    if cfg.ul_power:
+        if not cfg.tdd:
+            raise ValueError("ul_power needs a tdd pattern, because only uplink is limited")
+        uplink = Uplink(cfg.ul_power, cfg.cell_m, cfg.ul_quality)
+        flows[2:] = [DeviceFlow(flow.load, uplink, random.Random(f"{cfg.seed}-devices-{r}"))
+                     for flow, r in zip(flows[2:], RATS)]
     # Blocks per slot, and (cores, useful capacity, moved cores), which are assigned slot by slot
     decided = {slot + lead for slot in range(2 * len(plan)) for lead in plan[slot % len(plan)]}
     grants = {slot: list(fixed) for slot in range(max(map(max, filter(None, plan))))
@@ -465,11 +591,11 @@ def simulate(cfg, arrivals=None, trace=None):
             if error and block.tx < cfg.max_tx:
                 flow.retx.append(block)
             elif error:
-                flow.lost += block.rb
-                flow.stat["lost"] += block.rb * counted
+                flow.lost += block.data
+                flow.stat["lost"] += block.data * counted
             else:
-                flow.delivered += block.rb
-                flow.stat["delivered"] += block.rb * counted
+                flow.delivered += block.data
+                flow.stat["delivered"] += block.data * counted
                 if counted:
                     for arrived, n in block.parts:
                         # The data is decoded here, even if the feedback comes later
@@ -478,7 +604,7 @@ def simulate(cfg, arrivals=None, trace=None):
         # The buffer reports sent in an uplink slot are known in the next slot
         if slot and kind(slot - 1).uplink:
             for flow in flows[2:]:
-                flow.known = flow.queued
+                flow.report(slot - 1)
         # 2. New traffic
         for f, flow in enumerate(flows):
             if arrivals is None:
@@ -506,6 +632,7 @@ def simulate(cfg, arrivals=None, trace=None):
             for block in sent:
                 block.tx += 1
                 flow.stat["first"] += block.rb * counted * (block.tx == 1)
+                flow.stat["data"] += block.data * counted * (block.tx == 1)
                 in_air.setdefault(known_at, []).append((f, block, late, slot))
             flow.stat["sent"] += sent_rb * counted
             flow.stat["late"] += late * counted
@@ -526,12 +653,11 @@ def simulate(cfg, arrivals=None, trace=None):
             for r in (0, 1):
                 flow = flows[2 * target.uplink + r]
                 # Blocks already granted for earlier slots of the same direction
-                coming = sum(g[r] - fixed[r] for t, g in grants.items()
-                             if kind(t).uplink == target.uplink)
-                again = flow.retx_rb()
-                waiting = flow.known if target.uplink else flow.queued
-                need.append(max(0, again + waiting - coming))
-                prio.append(max(0, again - coming))
+                coming = [g[r] - fixed[r] for t, g in grants.items()
+                          if kind(t).uplink == target.uplink]
+                blocks, urgent = flow.demand(coming, target.uplink)
+                need.append(blocks)
+                prio.append(urgent)
             grants[slot + ahead] = arbitrate(need, prio, limits, slot % 2, target)
             while next_slot in grants:
                 assigned[next_slot] = limits.commit(grants[next_slot], kind(next_slot))
@@ -546,7 +672,7 @@ def simulate(cfg, arrivals=None, trace=None):
     for f, name in enumerate(("5g", "6g", "ul_5g", "ul_6g")):
         flow = flows[f] if f < len(flows) else Flow(0)     # no uplink without a pattern
         s = flow.stat
-        in_flight = sum(b.rb for items in in_air.values() for g, b, *_ in items if g == f)
+        in_flight = sum(b.data for items in in_air.values() for g, b, *_ in items if g == f)
         result.update({
             f"offered_{name}_gbps": s["offered"] * INFO_BITS_PER_RB / (n * SLOT_MS * 1e6),
             f"goodput_{name}_gbps": s["delivered"] * INFO_BITS_PER_RB / (n * SLOT_MS * 1e6),
@@ -557,9 +683,10 @@ def simulate(cfg, arrivals=None, trace=None):
             f"retx_{name}": 1 - s["first"] / s["sent"] if s["sent"] else 0.0,
             f"loss_{name}": s["lost"] / max(1, s["lost"] + s["delivered"]),
             f"late_{name}": s["late"] / max(1, slots_of[f >= 2]),
-            f"queue_{name}_rb": flow.queued + flow.retx_rb(),
-            f"balance_{name}": flow.offered - flow.delivered - flow.lost - flow.queued
-                               - flow.retx_rb() - in_flight,
+            f"quality_{name}": s["data"] / s["first"] if s["first"] else 0.0,
+            f"queue_{name}_rb": flow.backlog(),
+            f"balance_{name}": flow.offered - flow.delivered - flow.lost - flow.backlog()
+                               - in_flight,
         })
     pools = 2 if cfg.policy == "P3" else 1
     result["avg_cores"] = used_cores / n
@@ -618,6 +745,20 @@ def experiments(base):
                                 ul5=0.08, ul6=0.72)
                         for c, u in ((11, 0.0), (11, 10.0), (11, 25.0), (11, 50.0), (11, 100.0),
                                      (12, 50.0), (14, 50.0), (14, 100.0))]),
+        "power": ("Limited device power in cells of different size, with 30% uplink load",
+                  ("ul_power", "cell_m"),
+                  [replace(base, tdd="DDDSU", ul5=0.15, ul6=0.15, ul_power=p, cell_m=m)
+                   for p, m in ((0.0, 300.0), (23.0, 150.0), (23.0, 300.0), (26.0, 300.0),
+                                (23.0, 500.0), (26.0, 500.0))]),
+        "power-load": ("Uplink load with limited device power",
+                       ("ul_power", "cell_m", "ul5", "ul6"),
+                       [replace(base, tdd="DDDSU", ul5=u, ul6=u, ul_power=23.0, cell_m=m)
+                        for m, u in ((150.0, 0.3), (150.0, 0.4), (300.0, 0.2), (300.0, 0.25),
+                                     (300.0, 0.3), (500.0, 0.1), (500.0, 0.15), (500.0, 0.2))]),
+        "power-quality": ("Lowest quality that the scheduler accepts, at 23 dBm and 300 m",
+                          ("ul_quality",),
+                          [replace(base, tdd="DDDSU", ul5=0.15, ul6=0.15, ul_power=23.0,
+                                   ul_quality=q) for q in (0.05, 0.1, 0.25, 0.4, 0.6)]),
     }
 
 
@@ -629,6 +770,7 @@ SHOW = (("goodput_5g_gbps", "5G Gbps", ".2f"), ("goodput_6g_gbps", "6G Gbps", ".
         ("peak_harq_mb", "HARQ MB", ".2f"))
 SHOW_UL = (("goodput_ul_5g_gbps", "5G UL Gbps", ".2f"), ("goodput_ul_6g_gbps", "6G UL Gbps", ".2f"),
            ("p99_ul_5g_ms", "5G UL p99 ms", ".1f"), ("p99_ul_6g_ms", "6G UL p99 ms", ".1f"))
+SHOW_POWER = (("quality_ul_5g", "5G UL quality", ".0%"), ("quality_ul_6g", "6G UL quality", ".0%"))
 
 
 def run_many(configs, seeds):
@@ -665,6 +807,8 @@ def print_table(title, keys, rows):
     TDD pattern is used.
     """
     show = SHOW + SHOW_UL if rows[0]["tdd"] else SHOW     # with TDD, the first ones are downlink
+    if any(row["ul_power"] for row in rows):
+        show += SHOW_POWER
     print(f"\n{title}\n")
     print("| " + " | ".join([*keys, *(name for _, name, _ in show), "overload"]) + " |")
     print("|" + " ---: |" * (len(keys) + len(show) + 1))

@@ -5,7 +5,7 @@ mrss_sim.py follows one carrier and counts whole cores per slot. This module add
 question of time: a 125 us slot and a 500 us slot need the same cores at different moments.
 It follows every piece of DSP work in microseconds and reuses the arbitrator, the queues,
 HARQ and the TDD rules from mrss_sim.py. Each carrier can have its own TDD pattern.
-Needs only standard Python (3.9 or later). See README.md, sections 11.4 and 11.5.
+Needs only standard Python (3.9 or later). See README.md, sections 11.4 to 11.6.
 
   python3 sim/multi_carrier.py                               # mid-band and new 6G band
   python3 sim/multi_carrier.py --cores 40 --piece_us 16      # change settings
@@ -28,8 +28,9 @@ from dataclasses import dataclass, fields, replace
 from types import SimpleNamespace
 
 from mrss_sim import (CARRIER_RB, CORES_PER_RB, FEEDBACK_DELAY, INFO_BITS_PER_RB, SPECIAL_DL,
-                      WINDOW_US, Config, Flow, arbitrate, frame, percentile)
+                      WINDOW_US, Config, DeviceFlow, Flow, arbitrate, frame, percentile)
 from mrss_sim import _largest as largest
+from uplink_power import Uplink
 
 TICK_US = 125                                  # shortest slot, all others are multiples of it
 WINDOW_SHARE = 32 / 125                        # part of a slot in which its DSP work must be done
@@ -52,6 +53,8 @@ class Carrier:
     weight6: float             # guaranteed share of the second RAT
     cost: float = 1.0          # DSP work per block, relative to NR
     bits: float = 1.0          # information bits per block, relative to NR
+    freq_ghz: float = 3.5      # only used for the uplink power limit, as the next value
+    ports: int = 64
 
     @property
     def window_us(self):
@@ -62,7 +65,7 @@ class Carrier:
 # LTE has 4 streams and 2 layers instead of 8 and 4: 1.094 MFLOP for 100 blocks (section 5)
 CARRIERS = {
     "mid": Carrier(500, CARRIER_RB, ("5G", "6G"), (8, 4), 0.5),
-    "new": Carrier(125, 264, (None, "6G"), (0, 4), 1.0),
+    "new": Carrier(125, 264, (None, "6G"), (0, 4), 1.0, freq_ghz=7.0, ports=256),
     "lte": Carrier(1000, 100, ("LTE", None), (4, 0), 0.0, cost=0.2456, bits=0.5),
 }
 
@@ -94,6 +97,9 @@ class Site:
     new_ul: float = 0.8
     ul_prep: int = 2           # slots a device needs between the grant and sending
     dl_cost: float = 1.0       # DSP work of a downlink block, relative to uplink
+    ul_power: float = 0.0      # transmit power of a device in dBm, such as 23. 0: no limit
+    cell_m: float = 300        # cell radius in meters, only used with ul_power
+    ul_quality: float = 0.25   # a device gets no more blocks if they carry less than this
     dir_switch: int = 0        # 1: a core also loses switch_us between downlink and uplink
     burst: float = 40          # mean size of one arrival, in resource blocks
     bler: float = 0.1          # error rate of the first transmission
@@ -408,6 +414,12 @@ class Cell:
             del self.flows[2:]
         # In sector 0, mid-band uses the same random traffic as mrss_sim.py
         tag = "" if (name, sector) == ("mid", 0) else f"{name}-{sector}-"
+        if site.ul_power:
+            uplink = Uplink(site.ul_power, site.cell_m, site.ul_quality, self.radio.freq_ghz,
+                            15000 / self.radio.slot_us, self.radio.ports)
+            self.flows[2:] = [
+                DeviceFlow(flow.load, uplink, random.Random(f"{site.seed}-{tag}devices-{r}"))
+                for flow, r in zip(self.flows[2:], ("5G", "6G"))]
         self.traffic = [random.Random(f"{site.seed}-{tag}traffic-{r}")
                         for r in ("5G", "6G", "5G-UL", "6G-UL")]
         self.channel = random.Random(f"{site.seed}-{tag}channel")
@@ -433,10 +445,10 @@ class Cell:
             if error and block.tx < self.site.max_tx:
                 flow.retx.append(block)
             elif error:
-                flow.lost += block.rb
+                flow.lost += block.data
             else:
-                flow.delivered += block.rb
-                flow.stat["delivered"] += block.rb * counted
+                flow.delivered += block.data
+                flow.stat["delivered"] += block.data * counted
                 if counted:
                     for arrived, n in block.parts:
                         # The data is decoded here, even if the feedback comes later
@@ -446,7 +458,7 @@ class Cell:
             self.flows[f].stat["late"] += job.missed() * counted
         if slot and self.frame.kind(slot - 1).uplink:
             for flow in self.flows[2:]:
-                flow.known = flow.queued
+                flow.report(slot - 1)
 
     def arrive(self, slot, counted, arrivals):
         """Step 2: add new traffic, random or from the given arrivals."""
@@ -479,6 +491,8 @@ class Cell:
             self.done.setdefault(slot + FEEDBACK_DELAY, []).append((f, job))
             for block in sent:
                 block.tx += 1
+                self.flows[f].stat["first"] += block.rb * counted * (block.tx == 1)
+                self.flows[f].stat["data"] += block.data * counted * (block.tx == 1)
                 self.in_air.setdefault(known_at, []).append((f, block, job, slot))
 
     def decide(self, slot):
@@ -490,12 +504,11 @@ class Cell:
             for r in (0, 1):
                 flow = self.flows[2 * kind.uplink + r]
                 # Blocks already granted for earlier slots of the same direction
-                coming = sum(g[r] - self.radio.fixed[r] for t, g in self.grants.items()
-                             if self.frame.kind(t).uplink == kind.uplink)
-                again = flow.retx_rb()
-                waiting = flow.known if kind.uplink else flow.queued
-                need.append(max(0, again + waiting - coming))
-                prio.append(max(0, again - coming))
+                coming = [g[r] - self.radio.fixed[r] for t, g in self.grants.items()
+                          if self.frame.kind(t).uplink == kind.uplink]
+                blocks, urgent = flow.demand(coming, kind.uplink)
+                need.append(blocks)
+                prio.append(urgent)
             budget = Budget(self, self.planner.budget(self.name, self.sector, target))
             self._grant(target, arbitrate(need, prio, budget, slot % 2, kind))
             self.planner.planned[self.name, self.sector, target] = budget.work(
@@ -583,6 +596,8 @@ def simulate(site, arrivals=None):
         raise ValueError("sectors must be at least 1, and warmup_ms shorter than time_ms")
     if site.piece_us <= 0 or site.switch_us < 0 or not 0 <= site.headroom < 1:
         raise ValueError("piece_us must be above 0, switch_us at least 0, headroom 0 to 1")
+    if site.ul_power and not (site.tdd_mid or site.tdd_new):
+        raise ValueError("ul_power needs a tdd pattern, because only uplink is limited")
     groups = groups_of(site, names)
     planner = Planner(site, names, groups)
     pool = Pool(groups, site.piece_us, site.switch_us)
@@ -637,7 +652,7 @@ def summary(site, cells, pool, groups, before, time_us):
                 for delay, n in flow.latency.items():
                     latency[delay] = latency.get(delay, 0) + n
             gbps = INFO_BITS_PER_RB * radio.bits / (time_us * 1000)
-            in_flight = sum(b.rb for cell in mine for items in cell.in_air.values()
+            in_flight = sum(b.data for cell in mine for items in cell.in_air.values()
                             for g, b, *_ in items if g == f)
             result.update({
                 f"offered_{key}_gbps": sum(x.stat["offered"] for x in flows) * gbps,
@@ -647,7 +662,9 @@ def summary(site, cells, pool, groups, before, time_us):
                 f"p99_{key}_ms": radio.slot_us / 1000 * percentile(latency, 0.99)
                                  if latency else 0.0,
                 f"late_{key}": sum(x.stat["late"] for x in flows) / max(1, slots),
-                f"balance_{key}": sum(x.offered - x.delivered - x.lost - x.queued - x.retx_rb()
+                f"quality_{key}": sum(x.stat["data"] for x in flows)
+                                  / max(1, sum(x.stat["first"] for x in flows)),
+                f"balance_{key}": sum(x.offered - x.delivered - x.lost - x.backlog()
                                       for x in flows) - in_flight,
             })
     cores = sum(count for count, _ in groups)
@@ -661,7 +678,7 @@ def summary(site, cells, pool, groups, before, time_us):
 # --- Experiments ---------------------------------------------------------------
 
 def experiments(base):
-    """Experiments of README sections 11.4 and 11.5: {name: (title, columns that vary, runs)}."""
+    """Experiments of README sections 11.4 to 11.6: {name: (title, columns that vary, runs)}."""
     def pools(sizes, split, site, headroom=0.0):
         """The same site with separate pools first, then with shared pools of several sizes.
 
@@ -712,6 +729,12 @@ def experiments(base):
                               mid5=a, mid6=b, mid5_ul=b, mid6_ul=a)
                       for a, b in ((0.4, 0.4), (0.72, 0.08))
                       for x, h in (("11+40", 0.0625), ("", 0.125))]),
+        "power": ("Limited device power on both carriers, 40 shared cores",
+                  ("ul_power", "cell_m", "new_ul"),
+                  [replace(tdd, cores=40, headroom=0.0625, mid5_ul=0.15, mid6_ul=0.15, new_ul=n,
+                           ul_power=p, cell_m=m)
+                   for n in (0.2, 0.4) for p, m in ((0.0, 300.0), (23.0, 150.0), (23.0, 300.0),
+                                                    (26.0, 300.0), (23.0, 500.0))]),
         "tdd-site": ("Three sectors with TDD, and LTE without", ("split", "total_cores"),
                      pools((142, 125, 119, 110), "29+111+2",
                            replace(full, tdd_mid=tdd.tdd_mid, tdd_new=tdd.tdd_new, piece_us=2.0),
@@ -748,6 +771,8 @@ def print_table(title, keys, rows):
         for _, key in flows_of(name):
             if any(row[f"offered_{key}_gbps"] for row in rows):
                 show.append((f"p99_{key}_ms", key.replace("_", " ") + " p99 ms", ".2f"))
+            if "_ul_" in key and any(row["ul_power"] for row in rows):
+                show.append((f"quality_{key}", key.replace("_", " ") + " quality", ".0%"))
     for row in rows:
         row["late"] = max(v for k, v in row.items() if k.startswith("late_"))
     show += [("late", "late slots", ".2%"), ("core_use", "core use", ".1%"),

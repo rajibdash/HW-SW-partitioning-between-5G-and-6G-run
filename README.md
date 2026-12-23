@@ -15,7 +15,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-reference-calculation) |
-| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | Look up power, cost or chip data | References A and B |
@@ -168,7 +168,7 @@ These answers come from the calculations and the simulator in this repository. T
 | :--- | :--- | :--- | :--- |
 | **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. This also holds with TDD. On a single TDD carrier, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
-| **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. | Case 2 | The 6G numerology is not standardized |
+| **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. In uplink, a block on the 7 GHz band is received 6 dB weaker than on mid-band, although it has four times the antenna ports. | Case 2 | The 6G numerology is not standardized |
 | **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. | Sections 7.4 and 8 | Bus and memory contention inside a slot |
 | **RQ5** | Yes, if sensing runs in parallel and AI jobs release the hardware within 26.8 µs. | Cases 5 and 6 | Simulation of single slots with AI load |
 | **RQ6** | A 500 µs one-way delay costs 2 slots at 30 kHz and 8 slots at 120 kHz. | Case 7 | Effect on throughput and latency |
@@ -806,7 +806,7 @@ The script in section 11.2 passed 200,000 random input combinations for fixed si
 
 ### 8.10 Complex conditions
 
-The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 to 11.5) covers them.
+The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 to 11.6) covers them.
 
 **Radio resources**
 
@@ -825,7 +825,7 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | :--- | :--- | :--- | :---: |
 | **TDD pattern** | 5G and 6G must send and receive at the same time | One common pattern, with separate decisions for downlink and uplink slots | Simulator |
 | **Uplink grants** | Users need the grant several slots ahead | Longer lead time for uplink than for downlink | Simulator |
-| **Uplink power** | Devices near the cell edge cannot use wide allocations | Limit block count per user and give edge users the better blocks | No |
+| **Uplink power** | Devices near the cell edge cannot use wide allocations | Limit block count per user and give edge users the better blocks | Simulator (11.6), without choosing better blocks |
 | **Massive MIMO beams** | Both RATs share antennas and transmit power | Split power along with blocks, and test joint beams later | No |
 | **Users sharing the same blocks** | More layers raise the DSP load for the same blocks | Use the cost per block and layer, not blocks alone | No |
 | **Neighbor cells** | A different split next door causes interference | Align the border between neighbors on a slower timescale | No |
@@ -851,7 +851,7 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Fairness over time** | A fair slot does not mean a fair second | Track a running balance and adjust the 6G weight | No |
 | **Gaming** | A scheduler can ask for more than it needs | Compare requests with actual use and lower the trusted demand | No |
 
-**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Several carriers can also be combined with TDD. Next, add uplink power, then beams and neighbor cells.
+**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Several carriers can also be combined with TDD, and uplink power can be limited. Next, add beams, then neighbor cells.
 
 ### 8.11 How RRM is shared between the 5G and 6G schedulers
 
@@ -986,6 +986,8 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | TDD pattern | DDDSU | DDDSU, DDSUU, DDDDDDDSUU |
 | Uplink load | 40% per RAT | 0% to 45% per RAT |
 | Device preparation time | 2 slots | 1 to 4 slots |
+| Device power | No limit | 23 and 26 dBm |
+| Cell radius | 300 m | 150 to 500 m |
 | CM per MRSS carrier | 24 banks of 256 KB | 12 to 48 banks |
 | Soft value width | 8 bits | 4 to 8 bits |
 | Acceleration model | Inline | Inline, look-aside |
@@ -1019,6 +1021,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E9** | TDD patterns and uplink load, with equal and opposite traffic | RQ1 |
 | **E10** | Separate and shared pools for carriers with different slot lengths | RQ1, RQ3 |
 | **E11** | As E10, with TDD patterns on each carrier | RQ1, RQ3 |
+| **E12** | Uplink with limited device power, for several cell sizes | RQ1, RQ3 |
 
 ### 9.7 Tools
 
@@ -1069,6 +1072,7 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E9** TDD and uplink | Ready | `--experiment tdd`, `uplink`, `tdd-share`, `tdd-switch` |
 | **E10** Several carriers | Ready | `sim/multi_carrier.py --experiment pool`, `piece`, `switch`, `pinned`, `site` |
 | **E11** Several carriers with TDD | Ready | `sim/multi_carrier.py --experiment tdd`, `tdd-pattern`, `tdd-switch`, `tdd-load`, `tdd-site` |
+| **E12** Uplink power | Ready | `sim/mrss_sim.py --experiment power`, `power-load`, `power-quality`, and `sim/multi_carrier.py --experiment power` |
 
 ### 9.10 Calibration and validation
 
@@ -1358,9 +1362,9 @@ if __name__ == "__main__":
 python3 sim/mrss_sim.py                             # one run
 python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
-python3 sim/mrss_sim.py --experiment all            # all tables below, about 2 minutes
+python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6, about 3 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s sim                 # 59 tests, about a minute
+python3 -m unittest discover -s sim                 # 78 tests, about a minute
 ```
 
 **What happens in each slot**
@@ -1409,6 +1413,7 @@ Example for `DDDSU`:
 | `--tdd` | empty | Slot pattern, such as `DDDSU` |
 | `--ul5`, `--ul6` | 0.4 | New uplink traffic as a share of the uplink slots. With a pattern, `--load5` and `--load6` are shares of the downlink. |
 | `--ul_prep` | 2 | Slots a device needs between the grant and sending |
+| `--ul_power`, `--cell_m`, `--ul_quality` | 0, 300, 0.25 | Limited device power, see [section 11.6](#116-uplink-power-limits) |
 | `--dl_cost`, `--dl_cm` | 1.0, 0.5 | DSP and CM cost of a downlink block, relative to uplink |
 | `--jitter`, `--headroom` | 0 | Random variation of the DSP load, and the margin planned for it |
 | `--burst` | 40 | Mean size of one burst, in resource blocks |
@@ -1547,7 +1552,7 @@ With equal traffic in both directions, 50 µs per move changes the latency by le
 - **Uplink is the slower direction.** With DDDSU it has one slot in five, and each transfer waits for a report and a grant.
 - **Plan for variation.** About 10% headroom is needed if the DSP load varies by 5%.
 
-**Limits of the simulator:** one carrier and one cell. For several carriers, see section 11.4. It has no users, beams, uplink power limits, control channel limits or link adaptation. Uplink uses the same modulation and layers as downlink, so its throughput is optimistic. Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
+**Limits of the simulator:** one carrier and one cell. For several carriers, see section 11.4. It has no beams, control channel limits or downlink link adaptation. Uplink uses the same modulation and layers as downlink, so its throughput is optimistic unless `--ul_power` is set ([section 11.6](#116-uplink-power-limits)). Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
 
 ### 11.4 Several carriers with different slot lengths
 
@@ -1799,6 +1804,111 @@ Cores per sector from this rule, for pieces of 2 µs, if a change between downli
 
 **Limits:** the patterns of all carriers and sectors start at the same time, and LTE has one direction. Downlink work covers the whole grant, even if less data is sent. Downlink and uplink blocks cost the same by default. The head start of 3 µs follows from the 25.6% window, so other windows need a new calculation. The other limits are as in section 11.4.
 
+### 11.6 Uplink power limits
+
+A base station sends with a lot of power, but a phone with only about 0.2 W. A phone at the cell edge has to spread this power over all its blocks, so each block carries less data. Without this limit, the uplink results in sections 11.3 to 11.5 are too good. Both simulators can now include it:
+
+```bash
+python3 sim/mrss_sim.py --tdd DDDSU --ul5 0.15 --ul6 0.15 --ul_power 23 --cell_m 300
+python3 sim/mrss_sim.py --experiment power               # also power-load, power-quality
+python3 sim/multi_carrier.py --experiment power          # mid-band and the new band
+```
+
+**How it works**
+
+```mermaid
+flowchart LR
+    A["New burst<br/>device at a random place"] --> B["Path loss<br/>and shadowing"]
+    B --> C["Signal quality<br/>for one block"]
+    C --> D["Most blocks<br/>for this device"]
+    D --> E["Data per block"]
+    E --> F["Blocks needed<br/>= DSP work"]
+```
+
+1. **Place.** Every uplink burst belongs to a device at a random place in the cell. Path loss follows the 3GPP model for cities without line of sight [[19]](#references), with 6 dB of random shadowing.
+2. **Power.** A device sends with at most `--ul_power`. 23 dBm is the standard class, 26 dBm is power class 2 [[20]](#references). With twice as many blocks, each block gets half the power.
+3. **Data per block.** The signal quality of a block is turned into data with 60% of the Shannon capacity, a common approximation. A full block needs about 30 dB per layer.
+4. **Limit.** A device gets no more blocks once each of them would carry less than `--ul_quality` of a full block. The rest of the slot goes to other devices.
+5. **Hardware.** A weak block carries less data, but it needs the same DSP work and CM as a full one.
+
+| | Mid-band | New band (6G-B) | Effect on the new band |
+| :--- | ---: | ---: | :--- |
+| Frequency | 3.5 GHz | 7 GHz | 6 dB more path loss |
+| Width of a block | 360 kHz | 1,440 kHz | 6 dB more noise per block |
+| Antenna ports | 64 | 256 | 6 dB more gain |
+
+In total, a block on the new band is received 6 dB weaker than on mid-band, for the same device and the same number of blocks.
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--ul_power` | 0 | Highest power of a device in dBm. 0 means no limit |
+| `--cell_m` | 300 | Cell radius in meters |
+| `--ul_quality` | 0.25 | Lowest data per block that the scheduler accepts, as a share of a full block |
+
+**Results**
+
+Average of five runs on one mid-band carrier with DDDSU, and of three runs for two carriers. Latency is the 99th percentile, for the slower RAT. At 500 m it depends on a few very weak devices and varies from run to run.
+
+*Device power and cell size, with 30% uplink load*
+
+| Device power | Cell radius | Data per uplink block | Uplink latency | Downlink latency | DSP cores used |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| No limit | any | 100% | 8.0 ms | 11.5 ms | 7.6 |
+| 23 dBm | 150 m | 88% | 9.2 ms | 11.8 ms | 7.7 |
+| 23 dBm | 300 m | 56% | 22.0 ms | 11.7 ms | 8.1 |
+| 26 dBm | 300 m | 64% | 15.1 ms | 11.4 ms | 8.0 |
+| 23 dBm | 500 m | 39% | 132.8 ms | 11.9 ms | 8.6 |
+| 26 dBm | 500 m | 44% | 66.1 ms | 12.4 ms | 8.4 |
+
+*How much uplink traffic fits, with 23 dBm*
+
+| Cell radius | Uplink load, 5G + 6G | Data per uplink block | Uplink latency |
+| :--- | ---: | ---: | ---: |
+| 150 m | 60% | 89% | 16.2 ms |
+| 150 m | 80% | 91% | 105.3 ms |
+| 300 m | 40% | 57% | 29.9 ms |
+| 300 m | 50% | 59% | 66.3 ms |
+| 300 m | 60% | 60% | **Overload** |
+| 500 m | 20% | 38% | 146.0 ms |
+| 500 m | 30% | 39% | 132.8 ms |
+| 500 m | 40% | 41% | **Overload** |
+
+*Lowest quality that the scheduler accepts, 23 dBm and 300 m*
+
+| Lowest quality | Data per uplink block | Uplink latency | DSP cores used |
+| :--- | ---: | ---: | ---: |
+| 5% | 50% | 29.0 ms | 8.3 |
+| 10% | 51% | 24.9 ms | 8.2 |
+| 25% | 56% | 22.0 ms | 8.1 |
+| 40% | 62% | 36.9 ms | 8.0 |
+| 60% | 73% | 105.3 ms | 7.9 |
+
+*Two carriers with TDD on 40 shared cores, with 30% uplink load on mid-band*
+
+| Device power | Cell radius | New-band uplink load | Data per block, mid-band / new band | Mid-band uplink | New-band uplink | Late slots |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| No limit | any | 20% | 100% / 100% | 14.7 ms | 2.0 ms | 0 |
+| 23 dBm | 150 m | 20% | 89% / 71% | 15.0 ms | 2.6 ms | 0 |
+| 23 dBm | 300 m | 20% | 57% / 41% | 27.5 ms | 16.1 ms | 0 |
+| 26 dBm | 300 m | 20% | 66% / 47% | 19.5 ms | 8.5 ms | 0 |
+| 23 dBm | 500 m | 20% | 40% / 32% | 133.2 ms | 112.2 ms | 0 |
+| No limit | any | 40% | 100% / 100% | 14.7 ms | 2.1 ms | 0 |
+| 23 dBm | 150 m | 40% | 89% / 71% | 15.0 ms | 3.5 ms | 0 |
+| 23 dBm | 300 m | 40% | 57% / 42% | 27.5 ms | **Overload** | 0 |
+| 26 dBm | 300 m | 40% | 66% / 48% | 19.5 ms | 14.1 ms | 0 |
+| 23 dBm | 500 m | 40% | 40% / 32% | 133.2 ms | **Overload** | 0 |
+
+**What this shows**
+
+- **Power, not hardware, limits the uplink.** In a 300 m cell, a block carries a little more than half of its full data. The carrier can then take about 50% uplink load, compared with 80% at 150 m and 30% at 500 m.
+- **The DSP pool does not have to grow.** A slot never has more than 273 blocks, however little they carry. The pool of 11 cores is still enough, and downlink latency stays about the same.
+- **Each uplink bit costs more DSP work.** With 55% of the data per block, the same traffic needs about 1.8 times the blocks and the DSP work. A calculation of energy per bit should include this.
+- **The new band suffers more.** At 300 m, its blocks carry about 42%, compared with 57% on mid-band. At 40% uplink load it is overloaded with 23 dBm devices, but not with 26 dBm.
+- **Send devices at the cell edge to mid-band.** This keeps the new band for devices that can use it. The simulator does not move devices between carriers yet.
+- **A limit of about 25% works best here.** With a lower one, weak devices take too many blocks. With a higher one, they get too few blocks and wait longer.
+
+**Limits:** no line of sight, no movement and no interference from neighbor cells. Each burst has its own device. All devices use four layers and send at full power up to the highest quality. The number of devices per slot is not limited. Losses from the body, hands and walls are not included, so indoor devices are worse off. The error rate stays at `--bler`, because the data per block is adapted to the signal.
+
 ## 12. Assumptions and open points
 
 | Topic | What to know |
@@ -1808,7 +1918,7 @@ Cores per sector from this rule, for pieces of 2 µs, if a change between downli
 | **Hardware efficiency** | No benchmark data is included. Rates in section 5 are requirements, not what a device delivers. |
 | **Compute power** | The specification gives a cell-site compute envelope of 100–300 W but models 450 W and 720 W of baseband power per site. Decide which limit applies before using power as a constraint. |
 | **DSP and CM sizes** | Based on an assumed 10 GFLOPS per core and 256 KB per bank. They are not figures for any Ericsson product. |
-| **Arbitrator** | A proposal built on public information. It splits whole resource blocks and leaves out beams, multi-user MIMO, uplink power and neighbor-cell interference. |
+| **Arbitrator** | A proposal built on public information. It splits whole resource blocks and leaves out beams, multi-user MIMO and neighbor-cell interference. Uplink power is included only with `--ul_power`. |
 | **Control channels** | The 5G control region can take about 16% of downlink resources ([section 2.3](#23-from-dss-to-mrss)). The simulator leaves it out, so its throughput is optimistic. |
 | **Security** | Isolation between RATs, vendors and AI tenants is described in section A6 but not modelled. |
 | **Timing budget** | Design targets from the specification, not measurements. |
@@ -2082,7 +2192,8 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | [rrm-sharing-5g-6g.svg](./rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
 | [sim/multi_carrier.py](./sim/multi_carrier.py) | Simulator for several carriers with different slot lengths, with or without TDD |
-| [sim/test_mrss_sim.py](./sim/test_mrss_sim.py), [sim/test_multi_carrier.py](./sim/test_multi_carrier.py) | Tests for the simulators |
+| [sim/uplink_power.py](./sim/uplink_power.py) | Uplink power model, used by both simulators |
+| [sim/test_mrss_sim.py](./sim/test_mrss_sim.py), [sim/test_multi_carrier.py](./sim/test_multi_carrier.py), [sim/test_uplink_power.py](./sim/test_uplink_power.py) | Tests for the simulators |
 | [tools/build_pdf.py](./tools/build_pdf.py) | Builds the PDF from this README |
 
 **Update the PDF** after every change to this README. This needs Google Chrome, Chromium or Edge, and an internet connection for the diagrams:
@@ -2115,6 +2226,8 @@ The PDF replaces three earlier documents: specification v3, specification v4 and
 16. Computerworld, [MWC: When it comes to 6G, Apple is a leader, not a follower](https://www.computerworld.com/article/4137355/mwc-when-it-comes-to-6g-apple-is-a-leader-not-a-follower.html), 2026.
 17. G. Daniels, [Asia-Pacific tables a golden band for 6G](https://6gfutures.substack.com/p/asia-pacific-tables-a-golden-band), 6G Futures, 2026.
 18. J. P. Tomás, [Samsung, KT validate 7 GHz 6G in field trial](https://rcrwireless.com/20260223/carriers/samsung-kt-6g), RCR Wireless, 2026.
+19. 3GPP, [TR 38.901: Study on channel model for frequencies from 0.5 to 100 GHz](https://www.3gpp.org/ftp/specs/PDF/2026-09/Rel-19/38_series/38901-j50.pdf).
+20. 3GPP, [TS 38.101-1: User Equipment radio transmission and reception, Range 1](https://www.etsi.org/deliver/etsi_ts/138100_138199/13810101/16.21.00_60/ts_13810101v162100p.pdf).
 
 ## License
 
