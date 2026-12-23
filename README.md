@@ -11,7 +11,7 @@ Hardware partitioning between 5G and 6G splits physical compute and radio resour
   - [Radio unit and RF front end](#radio-unit-and-rf-front-end)
   - [Software–hardware co-design](#softwarehardware-co-design)
   - [Memory partitioning](#memory-partitioning)
-- [Full specification (v3)](#full-specification-v3)
+- [Full specification](#full-specification)
   - [Executive Summary](#executive-summary)
   - [1. Architectural Shift: 5G vs. 6G Hardware Partitioning](#1-architectural-shift-5g-vs-6g-hardware-partitioning)
   - [2. Meaningful & Sustainable Network Approach](#2-meaningful--sustainable-network-approach)
@@ -72,19 +72,15 @@ Where the line between software and hardware falls depends on the acceleration m
 
 The specification applies the same idea at server level: radio data goes straight into accelerator memory, and RAN and AI workloads use separate, isolated memory partitions. See [section 6](#6-low-level-memory--pciecxl-bus-timing-budget-sub-millisecond-l1isac) below.
 
-## Full specification (v3)
+## Full specification
 
-Technical Design, Analysis & Deployment Specification: 5G vs. 6G Hardware Partitioning
+This section combines versions 3 and 4 of the specification. Where they differ, it uses v4 for the timing budget (section 6.1) and the trade-off analysis (section 7).
 
 Before using the figures below:
 
 - **They are model outputs, not field measurements.** They depend on the assumptions listed in section 4.1.
-- **Cost depends on AI revenue.** The 6G net figure includes $39,000 per site from selling spare compute for AI. Without it, the 6G site costs about 7.5% more than a RAN-only 5G site.
 - **Power savings depend on the deployment.** The model shows lower site power for 6G. An independent study of multi-layer networks instead found that adding 6G raised power consumption by 33% [[4]](#references).
 
-The [v4 specification](./5G_vs_6G_Hardware_Partitioning_Specification-v4.pdf) adds a matrix of the main risks and mitigations in its section 7, including workload contention, heat and a larger failure domain.
-
-**Document Version:** 3.0 (Complete Architecture, TCO, Regional Rollout & Sub-Millisecond Bus Timing)  
 **Scope:** Real-Deployment Hardware Partitioning, Sustainability Engineering, Economic Modeling & Low-Level Interconnect Budgets *(Note: O-RAN intermediary interfaces are intentionally excluded from this baseline specification).*
 
 ### Executive Summary
@@ -206,8 +202,11 @@ Scaling the single-site architecture across a **1,000-site regional metro networ
 | **Total Network Capacity Delivered** | 3.50 Tbps | 3.50 Tbps (+Edge AI) | **12.00 Tbps (+ISAC & AI)** | **+242.9% Throughput** |
 | **5-Year Total Facility Energy** | 164,250 MWh | 199,840 MWh | **141,255 MWh** | **-58,585 MWh Saved** |
 | **5-Year Carbon Footprint (Metric Tons CO₂)** | 63,236 tCO₂ | 76,938 tCO₂ | **54,383 tCO₂** | **-22,555 tCO₂ Abated** |
+| **Year 1 Outflow before AI revenue** | $92.26M | $118.39M | **$107.02M** | **-$11.37M** |
 | **Year 1 Outflow (CapEx + Yr1 Net OpEx)** | $92.26M | $118.39M | **$99.22M** | **-$19.17M Yr1 Outflow** |
 | **Annual Steady-State Net OpEx (Yrs 2–5)** | $23.26M / yr | $27.39M / yr | **$15.22M / yr** | **-$12.17M / yr Savings** |
+| **5-Year Gross Expenditure** | $185.28M | $227.97M | **$199.10M** | **-$28.87M Savings** |
+| **5-Year AIaaS Revenue** | $0.00M | $0.00M | **$39.00M** | **+$39.00M Revenue** |
 | **Cumulative 5-Year Net Cash Outflow** | **$185.28M** | **$227.97M** | **$160.10M** | **-$67.87M Net Savings** |
 
 *Note: Compared against the Dedicated 5G RAN-Only baseline, the 1,000-site Converged 6G rollout saves **22,995 MWh** of electricity, abates **8,853 metric tons of CO₂**, and reduces 5-year net cash outflow by **$25.18M** while delivering 3.4x higher network capacity.*
@@ -230,15 +229,19 @@ To guarantee deterministic sub-millisecond execution without O-RAN fronthaul ove
 
 #### 6.1 End-to-End Symbol & Frame Timing Budget (`125 µs` Slot Pipeline)
 
-| Pipeline Stage | Hardware Subsystem & Bus Path | Allocated Latency Budget | Deterministic Mechanism & Zero-Copy Guarantee |
-| :--- | :--- | :--- | :--- |
-| **1. Optical Ingress & Framing** | 400G/800G QSFP-DD -> **DPU/SmartNIC** (IEEE 1588 PTPv2 Hardware Timestamping) | **4.5 µs** | Hardware parser strips eCPRI/RoCEv2 headers at line rate; no host CPU interrupt generated. |
-| **2. Direct Memory Placement (DMA)** | DPU -> **PCIe Gen6 x16 (GPUDirect RDMA)** -> Accelerator HBM3e | **2.2 µs** | Peer-to-peer DMA writes frequency-domain IQ symbols directly into pre-pinned GPU/Tensor HBM ring buffers. |
-| **3. L1 AI-PHY + ISAC Execution** | **Partition A (Tensor/Vector Cores + GPU)** | **58.0 µs** | Hardware-isolated execution: concurrent FFT/channel estimation (`36 µs`) + ISAC range-Doppler radar matrix (`22 µs`). |
-| **4. CXL 3.0 Metadata & L2 Hand-Off** | Accelerator HBM -> **CXL 3.0 Type 3 Memory Pool** -> DPU ARM Cores | **3.8 µs** | Cache-coherent CXL.mem load/store exposes decoded transport blocks and sensing point clouds to L2 MAC without PCIe copy. |
-| **5. L2 MAC Scheduling & UL Grant** | **DPU Real-Time Scheduler** -> Control Plane / Core UPF | **14.5 µs** | Deterministic hardware QoS queues assemble downlink scheduling grants and forward user packets via SR-IOV. |
-| **6. Downlink Beamforming & Egress** | Accelerator -> **DPU -> Optical Link** to Giga-MIMO DFE | **12.0 µs** | Precoding weights applied in tensor cores; DPU paces deterministic packet transmission back to the tower radio. |
-| **Total Pipeline Execution** | **End-to-End Far-Edge Round-Trip** | **95.0 µs** | **Leaves 30.0 µs (24.0%) deterministic guard margin** inside a `125 µs` 6G slot budget. |
+For 6G FR3 operations at `120 kHz` subcarrier spacing (SCS), one OFDM slot equals **125.0 μs** (8 slots per 1 ms subframe), requiring complete uplink/downlink L1 + ISAC round-trip processing within **≤ 100.0 μs**.
+
+| Pipeline Stage | Hardware Path & Protocol | Budget | Worst-Case | Memory / Bus Isolation Mechanism |
+| :--- | :--- | ---: | ---: | :--- |
+| **1. Fronthaul Ingress & Sync** | DFE → Optical 800G → DPU MAC | 12.0 μs | 9.5 μs | Hardware IEEE 1588v2 timestamping; RoCEv2 lossless PFC queue. |
+| **2. Zero-Copy IQ DMA** | DPU → PCIe Gen6 x16 → HBM3e | 8.0 μs | 5.2 μs | GPUDirect RDMA bypassing host CPU & system DDR5 completely. |
+| **3. L1 Neural Rx & Eq.** | Tensor / Vector Baseband Engine | 32.0 μs | 28.5 μs | Hardware-pinned compute queues; weights resident in HBM3e. |
+| **4. Channel Decoding** | Integrated FEC Hardware Block | 18.0 μs | 15.0 μs | Dedicated on-die LDPC/Polar accelerator; zero bus traversal. |
+| **5. ISAC Range-Doppler FFT** | Parallel Tensor Slice (Concurrent) | 25.0 μs | 21.8 μs | Runs concurrently with Stages 3–4 on isolated HBM memory banks. |
+| **6. L2 MAC & DL Prep** | DPU Arm → CXL 3.0 → Radio DFE | 20.0 μs | 15.0 μs | Cache-coherent CXL 3.0 descriptor ring update; DL IQ egress. |
+| **Total Slot Round-Trip** | **End-to-End Deterministic Loop** | **90.0 μs** | **73.2 μs** | **51.8 μs guard margin inside 125.0 μs slot (VC0 priority)** |
+
+Stage 5 runs in parallel with stages 3 and 4, so it does not add to the totals.
 
 #### 6.2 Memory Bandwidth & Isolation Guardrails
 * **Sustained Fronthaul Bandwidth:** A 3-sector 256T256R Giga-MIMO site using compressed frequency-domain IQ streams requires `~145 Gbps` (`~18.1 GB/s`) sustained ingress/egress bandwidth. PCIe Gen6 x16 (`256 GB/s` duplex) operates at `< 8%` link saturation, preventing bus contention with background Edge AI weight loading.
@@ -246,11 +249,21 @@ To guarantee deterministic sub-millisecond execution without O-RAN fronthaul ove
 
 ### 7. Operational Trade-Offs & Deployment Analysis
 
-When transitioning live networks from 5G to this 6G hardware partitioning model, engineering teams must manage three critical deployment constraints:
+Deploying the converged 6G AI-RAN architecture trades higher upfront silicon complexity and tighter edge thermal envelopes for a **3.4x capacity boost**, **29.3% lower site power draw** vs. 5G+AI, and **software-defined operational agility**. Engineering teams must govern six primary trade-off dimensions using hardware-enforced mitigations:
 
-1. **Thermal & Power Density at the Edge:** Co-locating high-bandwidth Giga-MIMO baseband processing with edge AI GPUs increases rack thermal density (`2.58 kW` IT load per cabinet). Deployments must enforce strict **hardware-level power capping** where deterministic L1 RAN slices hold non-preemptible priority over background AI inference, preventing thermal throttling from causing radio frame drops.
-2. **Memory Bandwidth vs. Compute FLOPS:** 6G AI-PHY algorithms and ISAC radar processing are heavily memory-bandwidth bound rather than compute bound. Selecting accelerators with integrated High Bandwidth Memory (`HBM3e`, `> 3 TB/s`) and Coherent `CXL 3.0` memory pooling delivers superior performance-per-watt compared to scaling discrete CPU/GPU cards over standard DDR5/PCIe lanes.
-3. **Brownfield Coexistence (Dynamic Spectrum & Hardware Sharing):** During early 6G rollouts, the same edge hardware must simultaneously process legacy 5G NR carriers and new 6G FR3 carriers. Software-defined tensor baseband processors allow operators to shift compute partitions between 5G and 6G waveforms via firmware updates as user device penetration grows, avoiding costly tower climbs and hardware swaps.
+| Trade-Off Dimension | Architectural Gain | Operational / Engineering Risk | Hardware & Software Mitigation Strategy |
+| :--- | :--- | :--- | :--- |
+| **Capacity vs. Multi-Tenant Contention** | **3.4x site throughput** (12.0 vs. 3.5 Gbps) + ISAC sensing while lifting utilization from ~28% to ~72%. | Sudden cellular traffic bursts collide with active Enterprise AI inference, causing L1 slot misses or frame drops. | Enforce **non-preemptible hardware slicing** (MIG / dedicated tensor queues) that instantly evicts Partition B (AI) within <5 μs when Partition A (RAN) demand spikes. |
+| **Memory Bandwidth vs. Upfront CapEx** | Eliminates PCIe/DDR5 bottlenecks for 400G/800G IQ streams and neural receivers via HBM3e and CXL 3.0. | Higher per-node hardware CapEx ($84k vs. $69k for barebones 5G ASIC) delays payback if AIaaS uptake is slow. | Size HBM3e strictly to active L1/ISAC working sets (32–48 GB) and monetize just 35% of off-peak cycles ($650/mo) to break even in **Year 1.9**. |
+| **Compute Wattage vs. Total Site Power** | Cuts total site IT power by **29.3%** (2,580 W vs. 3,650 W 5G+AI) and energy/bit by **79.4%** (215.0 W/Gbps). | Baseband compute node rises from 450 W to 720 W, creating thermal hotspots inside outdoor edge cabinets (PUE 1.35+ regions). | Implement **closed-loop thermal power capping** on the RISC-V/ARM governor: when cabinet intake exceeds 45°C, throttle Partition B (AI) clocks first while locking Partition A (RAN) TDP. |
+| **Active RF vs. Passive RIS Coverage** | Extends FR3 (7–24 GHz) cell-edge coverage at near-zero active wattage, lowering radio unit draw by **27.1%** (1,860 W). | Passive RIS panels deliver lower beamforming gain than active transceivers and require precise beam-tracking sync. | Deploy semi-passive RIS controllers fed by low-rate out-of-band control channels from the DPU MAC scheduler to synchronize beam states with active Giga-MIMO tracking. |
+| **Consolidated Footprint vs. Blast Radius** | Removes separate edge AI servers, cutting cabinet lease/maintenance by **11.9%** and avoiding tower climbs for 6G upgrades. | Hosting RAN, ISAC, and third-party AI on one physical server expands the failure and cybersecurity blast radius. | Isolate RAN and AI domains via **IOMMU / SR-IOV hardware memory protection**, separate DPU cryptographic roots of trust, and automated neighboring-cell failover upon node fault. |
+| **Orchestration Agility vs. Determinism** | Enables seamless software-defined migration from 5G NR to 6G FR3 waveforms across 3GPP releases. | Complex sub-millisecond timing (73.2 μs round-trip) increases software integration and lifecycle testing overhead. | Lock L1/L2 deterministic pipelines into validated **immutable real-time containers** pinned to VC0/HBM partitions, decoupling 3GPP firmware updates from rapid AI model CI/CD pipelines. |
+
+Two further points apply during rollout:
+
+* **Memory Bandwidth vs. Compute FLOPS:** 6G AI-PHY algorithms and ISAC radar processing are heavily memory-bandwidth bound rather than compute bound. Selecting accelerators with integrated High Bandwidth Memory (`HBM3e`, `> 3 TB/s`) and Coherent `CXL 3.0` memory pooling delivers superior performance-per-watt compared to scaling discrete CPU/GPU cards over standard DDR5/PCIe lanes.
+* **Brownfield Coexistence (Dynamic Spectrum & Hardware Sharing):** During early 6G rollouts, the same edge hardware must simultaneously process legacy 5G NR carriers and new 6G FR3 carriers. Software-defined tensor baseband processors allow operators to shift compute partitions between 5G and 6G waveforms via firmware updates as user device penetration grows, avoiding costly tower climbs and hardware swaps.
 
 ## Accelerator choice
 
@@ -283,11 +296,11 @@ Until then, the 6G hardware described here is a target design rather than a stan
 
 | Document | Contents |
 | :--- | :--- |
-| [Specification v4 (PDF)](./5G_vs_6G_Hardware_Partitioning_Specification-v4.pdf) | Latest version. Adds the trade-off and risk mitigation matrix |
-| [Specification v3 (Markdown)](./5G_vs_6G_Hardware_Partitioning_Specification-v3.md) · [PDF](./5G_vs_6G_Hardware_Partitioning_Specification-v3.pdf) | Source of the [full specification](#full-specification-v3) in this README |
+| [Specification v4 (PDF)](./5G_vs_6G_Hardware_Partitioning_Specification-v4.pdf) | Latest version |
+| [Specification v3 (Markdown)](./5G_vs_6G_Hardware_Partitioning_Specification-v3.md) · [PDF](./5G_vs_6G_Hardware_Partitioning_Specification-v3.pdf) | Previous version, including its own timing budget |
 | [NVIDIA vs. Huawei AI chips (PDF)](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) | Chip and rack-level comparison of AI accelerators |
 
-The two versions break down the timing budget differently: v3 gives a 95.0 µs round trip and v4 gives a 73.2 µs worst case. This README uses v3. Both versions leave out O-RAN interfaces.
+The [full specification](#full-specification) above combines both versions.
 
 ## References
 
