@@ -84,7 +84,7 @@ flowchart LR
     ARB --> HW["Shared compute pool"]
 ```
 
-The arbitrator divides radio resources. In a co-design study its decision also sets the compute load of each RAT in the next slot, so the radio split and the compute split should be simulated together. [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) gives a full design.
+The arbitrator divides radio resources. In a co-design study its decision also sets the compute load of each RAT in the next slot, so the radio split and the compute split should be simulated together. [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) gives a full design, and [section 8.11](#811-how-rrm-is-shared-between-the-5g-and-6g-schedulers) shows how radio resource management (RRM) is shared between the two schedulers.
 
 ### 2.2 Multi-vendor split
 
@@ -638,6 +638,58 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Gaming** | A scheduler can ask for more than it needs | Compare requests with actual use and lower the trusted demand | No |
 
 **Suggested order for simulation:** the simulator already covers HARQ and separate cost per RAT. Next, add TDD and uplink, then several carriers, and finally beams and neighbor cells.
+
+### 8.11 How RRM is shared between the 5G and 6G schedulers
+
+Radio resource management (RRM) decides who may use the radio, and how much of it. Here it works in three layers. Some functions are common to both RATs, one splits the resources between them, and the rest stay separate in each scheduler. The common layer follows Ericsson's statement that one arbitration protocol can manage both systems under common RRM [[11]](#references). The division of functions below is part of this proposal.
+
+![RRM sharing between 5G and 6G: a common RRM layer, the arbitrator between two schedulers, and the same carrier divided among users in three situations](./rrm-sharing-5g-6g.svg)
+
+**Which RRM function is shared**
+
+| RRM function | Common RRM | Arbitrator | 5G / 6G scheduler | Time scale |
+| :--- | :---: | :---: | :---: | :--- |
+| Admission of new users | ✔ | – | – | Seconds |
+| Choice of RAT and cell, handover | ✔ | – | – | Seconds |
+| Sharing policy and guaranteed shares | ✔ | – | – | Minutes |
+| TDD pattern, fixed signals, IoT carriers | ✔ | – | – | On reconfiguration |
+| Power and energy limits | ✔ | – | – | Seconds to minutes |
+| Split of blocks, DSP cores and CM banks | – | ✔ | – | Every slot |
+| Demand report | – | – | ✔ | Every slot |
+| User selection inside the grant | – | – | ✔ | Every slot |
+| Modulation, coding, layers and beams | – | – | ✔ | Every slot |
+| HARQ retransmissions | – | – | ✔ | Every slot |
+
+The Slow control block in section 8.2 carries the common RRM settings to the arbitrator.
+
+**Example with users**
+
+The carrier has 273 blocks, 11 DSP cores and a 50/50 policy. Fixed signals take 8 blocks for 5G and 4 for 6G. Each cell shows blocks received / blocks needed:
+
+| User | Service | Priority | Both RATs busy | 5G goes quiet | 5G urgent traffic |
+| :--- | :--- | :---: | ---: | ---: | ---: |
+| U1 (5G) | Voice | Yes | 10 / 10 | 10 / 10 | 10 / 10 |
+| U2 (5G) | Video | No | 60 / 60 | – | 31 / 60 |
+| U3 (5G) | Download | No | 46 / 120 | – | 0 / 120 |
+| U6 (5G) | Urgent data | Yes | – | – | 150 / 150 |
+| U4 (6G) | XR | Yes | 40 / 40 | 40 / 40 | 40 / 40 |
+| U5 (6G) | Download | No | 105 / 200 | 200 / 200 | 30 / 200 |
+| **5G / 6G grant** | with fixed signals | | **124 / 149** | **18 / 244** | **199 / 74** |
+| **5G / 6G DSP cores** | | | 5 / 6 | 1 / 9 | 7 / 3 |
+| **5G / 6G CM banks per half** | | | 5 / 6 | 1 / 9 | 7 / 3 |
+
+- **Both RATs busy:** priority users of both RATs are served first, and the rest is split equally. 6G gets the larger grant only because its priority user needs more.
+- **5G goes quiet:** 6G borrows the blocks that 5G does not need, and the cores and CM banks move with them.
+- **5G urgent traffic:** the border moves back towards 6G. 6G keeps its priority user and half of what is left, while U3 waits.
+
+**Who decides what in the first situation**
+
+1. Common RRM has already admitted the five active users, chosen a RAT for each, and set the 50/50 policy.
+2. The 5G scheduler reports 190 blocks, 10 of them with priority. The 6G scheduler reports 240, with 40 priority blocks.
+3. The arbitrator grants 124 blocks to 5G and 149 to 6G. It does not know the users, only the totals.
+4. Each scheduler divides its own grant: 5G among U1, U2 and U3, and 6G between U4 and U5.
+
+The grants, cores and banks come from the script in [section 11.2](#112-mrss-arbitrator). The division among users uses a simple fixed order, with priority users first. A real scheduler would also weigh channel quality and fairness. As in section 8.5, each split is decided two slots before it is used.
 
 ## 9. Simulation plan
 
