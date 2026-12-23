@@ -1,9 +1,13 @@
 # Hardware partitioning between 5G Vs 6G run on real deployment
 
-This document supports research on **hardware/software (HW/SW) co-design for baseband systems that run more than one radio access technology (RAT)**, mainly 5G NR and 6G. It defines the problem, the RAT workloads, the hardware model, the partition options and a simulation plan with worked cases.
+This document explains how the hardware of a mobile site can be divided between 5G and 6G when both run on it: antennas, radio units, DSP cores, memory, accelerators and power. It covers what each system gets, who decides, how the split changes as 6G traffic grows, and how to roll it out.
+
+It also supports research on **hardware/software (HW/SW) co-design for baseband systems that run more than one radio access technology (RAT)**, with RAT workloads, a hardware model, worked cases and a simulator.
 
 | If you want to... | Read |
 | :--- | :--- |
+| See how one site is divided between 5G and 6G | [Section 1.2](#12-hardware-partition-on-a-real-site) |
+| Plan a rollout | [Section 7.5](#75-from-partition-to-real-deployment) |
 | Understand the problem | Sections 1 to 3 |
 | Set up a simulation | Sections 4 to 9 |
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
@@ -11,9 +15,20 @@ This document supports research on **hardware/software (HW/SW) co-design for bas
 | Run a first calculation | [Section 11](#11-reference-calculation) |
 | Run the simulator | [Section 11.3](#113-slot-by-slot-simulator) |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
+| See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | Look up power, cost or chip data | References A and B |
+| Look up an abbreviation | [Reference D](#reference-d-abbreviations) |
 
-**Status:** this repository holds documentation, two small analytic scripts and a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator. None of the numbers are measurements.
+**Status:** this repository holds documentation, two small analytic scripts and a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator. The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2.
+
+**Quick start:** you need Python 3.9 or later and nothing else. Run these commands from the main folder of the repository. On macOS the command is usually `python3`, not `python`.
+
+```bash
+git clone https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run.git
+cd HW-SW-partitioning-between-5G-and-6G-run
+python3 sim/mrss_sim.py                    # one simulation run
+python3 -m unittest discover -s sim        # check that everything works
+```
 
 ## Contents
 
@@ -32,6 +47,7 @@ This document supports research on **hardware/software (HW/SW) co-design for bas
 - [Reference A: specification](#reference-a-specification)
 - [Reference B: accelerators](#reference-b-accelerators)
 - [Reference C: standards timeline](#reference-c-standards-timeline)
+- [Reference D: abbreviations](#reference-d-abbreviations)
 - [Documents in this repository](#documents-in-this-repository)
 - [References](#references)
 - [License](#license)
@@ -44,18 +60,92 @@ When deploying Multi-RAT Spectrum Sharing (MRSS) on 6G-capable RAN hardware at s
 6G splits physical compute and radio resources across shared baseband and radio units. Instead of requiring separate physical 
 networks, modern RAN architectures partition resources dynamically across three primary layers.
 
-### 1.2 Research questions
+| Layer | What 5G and 6G share | Details |
+| :--- | :--- | :--- |
+| **Baseband (DU)** | DSP cores, common memory, decoders | [Section 3.1](#31-du--baseband) |
+| **Radio unit and RF front end** | Antennas, power amplifiers, digital front end | [Section 3.2](#32-radio-unit-and-rf-front-end) |
+| **Software and hardware split** | Schedulers, accelerators and the interface between them | [Section 3.3](#33-softwarehardware-co-design) |
+
+The radio spectrum itself is shared by the MRSS arbitrator, described in sections [2](#2-spectrum-sharing-between-rats) and [8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband).
+
+### 1.2 Hardware partition on a real site
+
+The example is a three-sector site with two carriers: a 100 MHz mid-band carrier that 5G and 6G share through MRSS, and a new 400 MHz carrier for 6G only (profile 6G-B in [section 4](#4-rat-profiles)).
+
+```mermaid
+flowchart LR
+    subgraph RADIO["Radio units"]
+        MB["Mid-band radio<br/>shared by 5G and 6G"]
+        NB["New-band radio<br/>6G only"]
+    end
+    subgraph BB["Baseband node"]
+        SH["Shared DSP pool and CM<br/>split in every slot"]
+        SG["6G DSP cores and CM"]
+        FEC["Decoders<br/>shared"]
+        CPU["5G and 6G schedulers<br/>and arbitrator"]
+    end
+    MB <--> SH
+    NB <--> SG
+    SH <--> FEC
+    SG <--> FEC
+    CPU --> SH
+    CPU --> SG
+```
+
+**Who gets which hardware**
+
+| Hardware | 5G | 6G | How it is divided | Changes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Mid-band antennas and amplifiers** | Shared | Shared | By resource blocks and transmit power | Every slot |
+| **New-band antennas and amplifiers** | – | All | Not divided | – |
+| **FFT and beamforming logic** | Mid-band radio | Both radios | Fixed hardware per carrier | – |
+| **Fronthaul** | Mid-band link, 40 Gbps | Mid-band link and new-band link, 153 Gbps | By carrier | On reconfiguration |
+| **DSP cores for the shared carrier** | 1 to 10 of 11 per sector | 1 to 10 of 11 per sector | Follows the resource block split | Every slot |
+| **DSP cores for the new carrier** | – | 37 per sector | Reserved for 6G | On reconfiguration |
+| **Common memory (CM)** | Banks of the shared carrier | Banks of the shared carrier, plus 4.6 MB per sector | By bank, for each buffer half | Every slot |
+| **Decoders** | Shared | Shared | Task queues with 125 µs work first | Every task |
+| **Scheduler cores** | Own cores | Own cores and the arbitrator | Fixed core assignment | On reconfiguration |
+| **External memory** | Own partition | Own partition | Fixed, protected by hardware | On reconfiguration |
+| **Spare GPU or tensor capacity** | – | Sensing and AI receiver | Radio first, then edge AI | Within 5 µs |
+
+**How the split changes as 6G grows**
+
+| Stage | 6G share of mid-band | 5G / 6G cores on the shared carrier, per sector | New 6G carrier, per sector | Cores per site, shared pool | Cores per site, separate hardware | CM needed per site |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **1. Today** | 0% | 10 / 0 | – | 30 | 30 | 14.2 MB |
+| **2. First 6G users** | 10% | 9 / 1 | – | 33 | 60 | 14.2 MB |
+| **3. 6G growth** | 50% | 5 / 5 | 37 | 144 | 171 | 28.0 MB |
+| **4. Mostly 6G** | 90% | 1 / 9 | 37 | 144 | 171 | 28.0 MB |
+
+- **Stage 2 is where sharing helps most.** 6G starts with 3 extra cores per site instead of 30.
+- **From stage 3 the new band dominates.** It needs more than three times the cores of the shared carrier, and sharing saves 16% of the site total.
+- **From stage 2 to stage 4 the shared carrier needs no new hardware.** Only the split moves from 5G to 6G.
+
+Core and memory counts come from [section 7](#7-partition-options), at full load and with 10 GFLOPS per core. The CM column is for the shared pool. They are model results, not vendor data.
+
+**What has been shown in practice**
+
+| Public result | What it says about hardware |
+| :--- | :--- |
+| Ericsson and Apple showed MRSS over the air in 2026, with 5G and a simulated 6G system on one mid-band TDD base station [[15]](#references) [[16]](#references) | One base station can serve both systems. The 6G side was still a simulation. |
+| Samsung and KT reached 3 Gbps outdoors at 7 GHz with 256 digital ports [[18]](#references) | The new band needs new radio units |
+| Optus and Nokia matched the outdoor footprint of a 3.5 GHz 5G layer in the upper 6 GHz band, next to a live 5G network [[17]](#references) | Existing sites can be reused |
+| The operator group NGMN supports MRSS as the migration baseline, but says proof of performance and hardware reuse is still missing [[15]](#references) | The partition question in this document is still open |
+
+No commercial network runs 5G and 6G on shared hardware yet, because the 6G standard is not finished ([Reference C](#reference-c-standards-timeline)).
+
+### 1.3 Research questions
 
 | ID | Question | Tested in |
 | :--- | :--- | :--- |
-| **RQ1** | Should 5G and 6G share one compute pool or run on separate hardware? | Cases 1 and 8 |
+| **RQ1** | Should 5G and 6G share one compute pool or run on separate hardware? | Cases 1, 8 and 9 |
 | **RQ2** | Which baseband functions belong in fixed hardware, and which in software? | Cases 3 and 4 |
 | **RQ3** | How do subcarrier spacing and bandwidth change the best partition for each RAT? | Case 2 |
 | **RQ4** | How should memory and buses be divided so that every slot deadline is met? | Cases 1 to 5 |
 | **RQ5** | Can AI and sensing share the hardware without causing radio deadline misses? | Cases 5 and 6 |
 | **RQ6** | What does a multi-vendor split cost in scheduling delay? | Case 7 |
 
-### 1.3 Co-design problem
+### 1.4 Co-design problem
 
 Choose where each function runs, and how much of each resource it gets, so that energy and cost are as low as possible while every deadline is met.
 
@@ -65,6 +155,19 @@ Choose where each function runs, and how much of each resource it gets, so that 
 | **Minimize** | Energy per bit, hardware cost, unused capacity |
 | **Subject to** | Slot deadline, memory capacity, bus bandwidth, power limit, decoding error target |
 | **Given** | RAT configuration, traffic load, hardware platform |
+
+### 1.5 Findings so far
+
+These answers come from the calculations and the simulator in this repository. They hold for the assumptions in [section 12](#12-assumptions-and-open-points).
+
+| ID | Answer so far | Based on | Still open |
+| :--- | :--- | :--- | :--- |
+| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. For separate carriers, sharing helps only if their busy hours differ. | Simulator, Cases 1 and 9 | Real 6G cost per block, real switching time |
+| **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
+| **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. | Case 2 | The 6G numerology is not standardized |
+| **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. | Sections 7.4 and 8 | Bus and memory contention inside a slot |
+| **RQ5** | Yes, if sensing runs in parallel and AI jobs release the hardware within 26.8 µs. | Cases 5 and 6 | Simulation of single slots with AI load |
+| **RQ6** | A 500 µs one-way delay costs 2 slots at 30 kHz and 8 slots at 120 kHz. | Case 7 | Effect on throughput and latency |
 
 ## 2. Spectrum sharing between RATs
 
@@ -99,9 +202,47 @@ A multi-vendor split means that the 5G and 6G systems sharing the spectrum come 
 
 Industry views differ. NTT Docomo wants operators to be free to choose inter-vendor MRSS, and has asked how to reduce its performance gap. Nokia would prefer to avoid a new interface because of the cost of standardizing, testing and integrating it. Ericsson says that sharing one radio unit between separate 5G and 6G systems would be complex in practice [[7]](#references).
 
+### 2.3 From DSS to MRSS
+
+MRSS follows 4G/5G dynamic spectrum sharing (DSS), but starts from a better position because 5G is a leaner system than LTE [[1]](#references):
+
+| Topic | DSS (LTE + 5G) | MRSS (5G + 6G) | Meaning for the hardware |
+| :--- | :--- | :--- | :--- |
+| **Always-on signals** | LTE reference signals across the whole carrier | No such signals in 5G. The remaining ones are sparse and configurable | Fewer holes in the data, so simpler processing |
+| **Control channel** | 5G had to fit around fixed LTE control symbols | Regions can be separate, partly shared or fully shared | Both RATs may decode the same symbols |
+| **Duplex** | Mostly FDD coverage bands | FDD and TDD, including mid-band | The arbitrator must follow the TDD pattern |
+| **Link to other bands** | Early 5G coverage | FR1 carrier for coverage, higher bands added for capacity | One node serves carriers with different slot lengths |
+| **Timing** | Improved in later releases, too late for early devices | Must be complete in the first 6G release | Plan for sharing from the first hardware version |
+
+**What sharing costs.** With DSS, 5G lost 23% to 30% of its data resources compared with a pure 5G carrier, depending on the number of LTE antenna ports. For MRSS, the largest remaining cost is the 5G control region. This is an example for a 100 MHz TDD carrier at 30 kHz with a DDDSU pattern [[1]](#references):
+
+| 5G signal | Share of all resources | Share of downlink resources |
+| :--- | ---: | ---: |
+| Regular control channel (PDCCH) | 11.30% | 16.48% |
+| CSI reference signals | 0.47% | 0.69% |
+| Tracking reference signals | 0.27% | 0.40% |
+| Common control (CORESET 0) | 0.25% | 0.37% |
+| System information (SIB1) | 0.25% | 0.37% |
+| Synchronization block (SSB) | 0.21% | 0.31% |
+| **Total** | **12.76%** | **18.61%** |
+
+If 6G needs a separate control region of its own, this cost is added again. That is why overlapping control regions matter in [section 8.10](#810-complex-conditions). The simulator does not model the control region yet.
+
 ## 3. HW/SW co-design concepts
 
 What is **architectural trade-off** here, 6G Hardware vs. Legacy 5G Hardware?
+
+| Aspect | Legacy 5G hardware | 6G-ready hardware |
+| :--- | :--- | :--- |
+| **Compute** | Fixed ASICs for one RAT | Programmable pool for 5G, 6G, sensing and AI |
+| **Flexibility** | New functions often need new hardware | New waveforms and receivers by software update |
+| **Efficiency** | Best for the fixed task, but idle when traffic is low | More overhead per task, but free capacity can be reused |
+| **Timing** | Predictable by design | Needs reserved cores, memory and bus priority |
+| **Baseband power** | 450 W per site in the specification | 720 W, for 3.4 times the throughput |
+| **Hardware cost** | $69,000 per site in the specification | $84,000 |
+| **Failure** | Affects one RAT | Can affect every RAT on the node |
+
+**In short:** 6G-ready hardware trades higher cost, higher baseband power and harder timing for flexibility and reuse. It pays off only if the shared capacity is really used. The full specification comparison is in [Reference A](#reference-a-specification).
 
 ### 3.1 DU / baseband
 
@@ -116,6 +257,16 @@ Field trials around 7 GHz have used a 256-port base station prototype, compared 
 ### 3.3 Software–hardware co-design
 
 * In a baseband view, software–hardware co-design is the concurrent engineering and optimal partitioning of DSP and protocol tasks between _dedicated hardware logic_ and _programmable software processors_. Here, aiming for a) 5G + 6G will run on same high capacity and computational hardware but partitioning b) they have separate hardware to run RAN SW.
+
+The two options compare as follows:
+
+| | a) Shared hardware, partitioned | b) Separate hardware |
+| :--- | :--- | :--- |
+| **DSP cores for one MRSS carrier** | 11 | 10 + 10 |
+| **CM for one MRSS carrier** | 4.7 MB | 9.5 MB |
+| **Isolation** | Needs reserved cores and memory banks | Given by the hardware |
+| **Vendors** | One vendor for both RATs | Can be different |
+| **Scenario** | P1 and P2 in [section 7.2](#72-partition-scenarios) | P3 |
 
 Where the line between software and hardware falls depends on the acceleration model [[3]](#references):
 
@@ -135,6 +286,8 @@ The specification applies the same idea at server level: radio data goes straigh
 ## 4. RAT profiles
 
 These are the RAT configurations to simulate. 5G values follow 3GPP TS 38.104 [[8]](#references). **The 6G rows are assumptions**, because 3GPP is still studying waveform, modulation and numerology. What 3GPP has settled on so far includes individual channels of up to 400 MHz and reuse of the 5G site grid at around 7 GHz [[9]](#references).
+
+The approved 3GPP requirements study also gives targets that a 6G platform has to reach [[9]](#references): a peak rate of 36 Gbps downlink and 18 Gbps uplink over 600 MHz of combined bandwidth, and 23.4 bps/Hz downlink spectral efficiency in dense urban areas. The profiles below use only 4 layers, so they stay well below these peaks.
 
 | Parameter | LTE | NR FR1 | NR FR2-1 | 6G-A (assumed) | 6G-B (assumed) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -187,6 +340,28 @@ The rate column assumes this stage may use 25.6% of the slot, which is its share
 [Section 7.3](#73-dsp-pool-distribution) turns these rates into DSP cores, and [section 7.4](#74-common-memory-cm-distribution) sizes the common memory.
 
 As a check, three 6G-B sectors need about 153 Gbps of fronthaul, close to the ~145 Gbps in the specification.
+
+### 5.1 Worked example
+
+One NR FR1 sector at full load, step by step:
+
+| Step | Calculation | Result |
+| :--- | :--- | ---: |
+| 1. Subcarriers | K = 12 · 273 | 3,276 |
+| 2. Channel estimation | 8 · 3,276 · 2 · 8 · 4 | 1.68 MFLOP |
+| 3. MMSE weights | 8 · 273 · (8 · 16 + 64) | 0.42 MFLOP |
+| 4. Equalization | 8 · 3,276 · 12 · 8 · 4 | 10.06 MFLOP |
+| 5. Receiver stage per slot | 1.68 + 0.42 + 10.06 | 12.16 MFLOP |
+| 6. Time for this stage | 500 µs · 32 / 125 | 128 µs |
+| 7. Rate needed | 12.16 MFLOP / 128 µs | 95.0 GFLOPS |
+| 8. DSP cores at 10 GFLOPS | 95.0 / 10 = 9.5, rounded up | 10 |
+| 9. Coded bits per slot | 3,276 · 12 · 4 · 8 | 1.26 Mbit |
+| 10. Throughput | 1.26 Mbit · 0.75 / 500 µs | 1.9 Gbps |
+| 11. Radio samples per slot | 3,276 · 14 · 8 · 2 · 9 bits | 0.83 MB |
+| 12. Soft values per slot | 1.26 M values · 8 bits | 1.26 MB |
+| 13. CM for the sector | 2 · 0.83 + 0.45 + 2 · 1.26 + 0.12 | 4.7 MB |
+
+Step 13 adds the channel estimates (0.45 MB) and decoded bits (0.12 MB) from [section 7.4](#74-common-memory-cm-distribution).
 
 ## 6. Hardware platform
 
@@ -320,7 +495,7 @@ Baseband chips of this type use three memory levels. Ericsson's many-core archit
 
 | Level | Holds | Access |
 | :--- | :--- | :--- |
-| **Local memory (LDM)** | The block a core is working on, and its program | Private to one DSP, fastest |
+| **Local data memory (LDM)** | The block a core is working on. Programs have a separate local memory | Private to one DSP, fastest |
 | **Common memory (CM)** | Data passed between radio input, DSPs and decoder | Shared by the pool |
 | **External memory (EM)** | HARQ history, sensing history, AI models | Largest, slowest |
 
@@ -350,6 +525,37 @@ Example CM layout for one MRSS carrier, 24 banks of 256 KB:
 - **Moving the split is safe** because the arbitrator only changes the half that is about to be filled. The half in use keeps its old split.
 - **Bank ownership** prevents 5G and 6G tasks from competing for the same bank.
 - **AI gets no CM.** Its data stays in its own external memory partition.
+
+### 7.5 From partition to real deployment
+
+**Which partition fits which site**
+
+| Situation at the site | Start with | Reason |
+| :--- | :--- | :--- |
+| Baseband can run 5G and 6G, same vendor | P1 dynamic shared pool | Fewest cores, and the split follows the traffic |
+| Same as above, but timing is not yet proven | P2 static split, then P1 | Predictable during the first phase |
+| 5G baseband cannot run 6G | P3 separate hardware, or replace the baseband | No shared pool is possible |
+| 5G and 6G from different vendors | P3 separate hardware | Vendors cannot pool cores or memory |
+| Spare accelerator capacity and demand for AI | P4, after P1 is stable | AI must never delay the radio |
+
+**Rollout steps**
+
+| Step | What to do | Go on only if |
+| :--- | :--- | :--- |
+| 1. Survey | Record radio units, baseband type, free cores, memory, fronthaul, power and cooling | The limits in section 6 are known for this site |
+| 2. Measure 5G | Collect load per slot, busy hours and bursts for at least one week | Peak and average load are known |
+| 3. Size | Use sections 5 and 7 with measured traffic, and add headroom | Cores and CM fit with about 10% headroom |
+| 4. Simulate | Run the [simulator](#113-slot-by-slot-simulator) with this load | No overload and no late slots |
+| 5. Lab test | Run both RATs on the target hardware, including the faults in section 8.7 | Slot time stays within the deadline |
+| 6. Pilot | Reserve a small 6G share (P2) on a few sites | 5G speed, latency and dropped calls do not get worse |
+| 7. Dynamic sharing | Turn on P1, first with a high guaranteed 5G share | Late slots stay below the agreed limit |
+| 8. Expand | Raise the 6G share as devices appear, then add the new band and AI | Power and temperature stay within limits |
+
+**Way back:** keep the 5G-only configuration ready on every site. If 5G gets worse, first return to the static split, then to 5G only.
+
+**What to watch in operation:** late slots per RAT, core and CM use, moves of the split per second, 5G latency before and after, baseband power and cabinet temperature.
+
+The steps and limits are recommendations from this study. An operator has to set the exact values.
 
 ## 8. MRSS arbitrator design for an Ericsson-type baseband
 
@@ -551,11 +757,13 @@ stateDiagram-v2
     Setup --> Dynamic: both schedulers ready
     Dynamic --> Static: reports late or missing
     Static --> Dynamic: reports stable again
-    Dynamic --> Protect: core loss, heat or repeated misses
-    Protect --> Dynamic: load back in limits
+    Dynamic --> Protect: hardware limit
+    Protect --> Dynamic: recovered
     Static --> SingleRAT: one RAT stops
     SingleRAT --> Setup: RAT restarts
 ```
+
+"Hardware limit" means lost cores, too much heat or repeated deadline misses.
 
 | Fault | Response |
 | :--- | :--- |
@@ -737,6 +945,25 @@ For 6G FR3 operations at `120 kHz` subcarrier spacing (SCS), one OFDM slot equal
 
 Stage 5 runs in parallel with stages 3 and 4, so it does not add to the totals.
 
+<details>
+<summary>Earlier budget from version 3 of the specification (95 µs)</summary>
+
+Version 3 divides the same 125 µs slot differently. It is kept here for comparison.
+
+| Pipeline stage | Path | Budget | How it stays predictable |
+| :--- | :--- | ---: | :--- |
+| **1. Optical input and framing** | 400G/800G QSFP-DD → DPU with IEEE 1588 time stamps | 4.5 µs | Hardware removes eCPRI/RoCEv2 headers, no CPU interrupt |
+| **2. Direct memory placement** | DPU → PCIe Gen6 x16 (GPUDirect RDMA) → HBM3e | 2.2 µs | Samples go straight into pinned ring buffers |
+| **3. L1 AI-PHY and ISAC** | Partition A (tensor/vector cores and GPU) | 58.0 µs | FFT and channel estimation (36 µs) plus ISAC range-Doppler (22 µs) |
+| **4. Hand-off to L2** | HBM → CXL 3.0 Type 3 memory pool → DPU Arm cores | 3.8 µs | Shared coherent memory, no PCIe copy |
+| **5. L2 scheduling and uplink grant** | DPU scheduler → control plane and UPF | 14.5 µs | Hardware QoS queues, forwarding through SR-IOV |
+| **6. Downlink beamforming and output** | Accelerator → DPU → optical link → radio unit | 12.0 µs | Precoding on tensor cores, paced sending by the DPU |
+| **Total** | Far-edge round trip | **95.0 µs** | 30.0 µs (24%) margin in the slot |
+
+The main difference: version 3 calls the two parts of stage 3 concurrent but adds their times (36 + 22 µs), while version 4 leaves ISAC out of the total because it runs in parallel. Version 3 also has no separate stage for channel decoding, and version 4 combines L2 and downlink preparation. Use version 4 for new work.
+
+</details>
+
 ### 9.4 Parameters to sweep
 
 | Parameter | Baseline | Sweep |
@@ -795,6 +1022,48 @@ No single tool covers the whole problem, so combine levels and pass results betw
 
 A practical order is: analytic model, then the MRSS simulator, then 5G-LENA traffic traces, then a SystemC or gem5 model of the platform, with OpenAirInterface timings used for calibration.
 
+### 9.8 Traffic and test scenarios
+
+Use the same scenarios for every partition option, so that results can be compared. The latency column gives simulator results for P1 with 11 cores, averaged over five runs:
+
+| Scenario | 5G / 6G load | Mean burst | What it tests | Latency (5G / 6G) | Cores used |
+| :--- | ---: | ---: | :--- | ---: | ---: |
+| **S1** Balanced | 40% / 40% | 40 blocks | Reference | 7.7 / 7.7 ms | 9.5 |
+| **S2** 5G busy hour | 72% / 8% | 40 blocks | Lending to 5G, early 6G rollout | 7.4 / 4.0 ms | 10.1 |
+| **S3** 6G busy hour | 8% / 72% | 40 blocks | Lending to 6G, late migration | 4.0 / 7.3 ms | 10.0 |
+| **S4** Night | 5% / 5% | 40 blocks | Turning cores off | 4.0 / 4.0 ms | 2.9 |
+| **S5** Large bursts | 40% / 40% | 160 blocks | Reaction to sudden demand | 19.5 / 21.9 ms | 9.5 |
+| **S6** Too much traffic | 45% / 45% | 40 blocks | Fairness when not everything fits | **Overload** | 10.0 |
+
+S6 is overloaded at 90% new traffic because retransmissions and fixed signals also need blocks. S1 uses the default settings. For S2, for example, run `python3 sim/mrss_sim.py --load5 0.72 --load6 0.08`.
+
+**Traffic model:** in every slot, each RAT receives a random number of bursts (Poisson), and each burst has a random size (exponential). Replace this with recorded traffic for a specific site. The function `simulate` accepts fixed arrivals through its `arrivals` argument.
+
+### 9.9 What can be run today
+
+| Experiment | Status | How |
+| :--- | :--- | :--- |
+| **E1** Partition scenarios | Ready for P1 to P3 | `--experiment share` |
+| **E2** FFT and decoder placement | Calculation only | Cases 3 and 4 |
+| **E3** 6G-A and 6G-B | Calculation only, the simulator uses 30 kHz | Case 2 |
+| **E4** Inline and look-aside | Calculation only | Case 4 |
+| **E5** ISAC | Calculation only | Case 5 |
+| **E6** AI on spare capacity | Calculation only | Case 6 |
+| **E7** Exchange delay | Fixed at two slots. Change `GRANT_DELAY` in the code to test others | Case 7 |
+| **E8** Core and bank counts | Ready | `--experiment pool`, `--cores`, `--banks` |
+
+### 9.10 Calibration and validation
+
+The model gives requirements, not device performance. To turn it into a prediction:
+
+1. **Measure single tasks.** Time channel estimation, equalization and decoding on the target device for several block counts and layers.
+2. **Fit the model.** Replace the 10 GFLOPS per core with the measured rate, and set `--cost5` and `--cost6` from the measured time per block.
+3. **Measure the variation.** Set `--jitter` from the spread of the task times, then choose `--headroom`.
+4. **Measure core switching.** Time how long a core needs to load the other RAT's program, and set `--switch_us`.
+5. **Check with a second case.** Predict a load that was not used for fitting. Report the error along with the results.
+
+For every published result, record the commit, the full command, the number of seeds and the run length. The `--csv` option stores all settings next to the results.
+
 ## 10. Illustrative cases
 
 Each case isolates one design decision. The numbers come from the workload model in section 5 and the timing budget in section 9.3. They show the direction and rough size of an effect, not a measured result.
@@ -809,6 +1078,7 @@ Each case isolates one design decision. The numbers come from the workload model
 | [6](#case-6-sharing-with-edge-ai) | Sharing with edge AI | AI must release the hardware within 26.8 µs |
 | [7](#case-7-schedulers-from-two-vendors) | Schedulers from two vendors | The same delay costs more slots on 6G-B |
 | [8](#case-8-baseband-energy-per-bit) | Baseband energy per bit | The converged site uses less than half the energy per bit |
+| [9](#case-9-lte-5g-and-6g-on-one-node) | LTE, 5G and 6G on one node | Sharing saves cores only if busy hours differ |
 
 ### Case 1: shared pool or separate hardware
 
@@ -937,6 +1207,25 @@ Serial    | input 9.5 | DMA 5.2 | receiver + decoding 43.5 | sensing 21.8 | L2 1
 
 **Finding:** the gain comes from higher throughput, not lower power. The converged node uses more power than the 5G baseband, so its advantage disappears below about 5.6 Gbps if its power stays constant. Low-load operation therefore needs its own simulation runs.
 
+### Case 9: LTE, 5G and 6G on one node
+
+**Setup:** a three-sector site where each RAT has its own carrier: LTE 20 MHz, NR FR1 100 MHz and 6G-B 400 MHz. Unlike in Case 1, no spectrum is shared. The question is whether the DSP pool should be.
+
+| Situation | LTE / 5G / 6G load | LTE / 5G / 6G cores needed | Shared pool, plus 1 for rounding |
+| :--- | :--- | ---: | ---: |
+| All at full load | 100% / 100% / 100% | 1.3 / 28.5 / 110.2 | 142 |
+| 5G busy hour | 72% / 100% / 28% | 0.9 / 28.5 / 30.9 | 62 |
+| 6G busy hour | 10% / 28% / 100% | 0.1 / 8.0 / 110.2 | 120 |
+| Night | 10% / 10% / 10% | 0.1 / 2.9 / 11.0 | 16 |
+
+Separate pools need 2 + 29 + 111 = 142 cores, because each must handle its own full load.
+
+**DSP pool and CM:** at full load the site needs 3 · (0.8 + 4.7 + 4.6) = 30.4 MB of CM. LTE runs at 1,000 µs per subframe and 6G-B at 125 µs per slot, so long LTE and 5G tasks must be cut into pieces as described in [section 7.3](#73-dsp-pool-distribution).
+
+**Finding:** if all RATs can be full at the same time, a shared pool saves nothing. If 5G and 6G are busy at different hours, 120 cores are enough, which is 15% fewer. This is much less than the saving in Case 1, where both RATs use the same carrier and can never be full together. The other benefit is at night, when 126 of 142 cores can be turned off.
+
+**To simulate:** extend the simulator to several carriers with different slot lengths, and use measured daily traffic for each RAT.
+
 ## 11. Reference calculation
 
 All code here needs only standard Python.
@@ -1058,7 +1347,7 @@ python3 -m unittest discover -s sim                 # 19 tests, under 20 s
 3. Both RATs send, using the split decided two slots ago. Retransmissions go first.
 4. The arbitrator reads the demand and decides the split for two slots ahead, within the DSP core and CM bank limits.
 
-**Main settings**
+**All settings**
 
 | Setting | Default | Meaning |
 | :--- | ---: | :--- |
@@ -1070,6 +1359,32 @@ python3 -m unittest discover -s sim                 # 19 tests, under 20 s
 | `--bler`, `--harq_gain` | 0.1 | First error rate, and its multiplier for each retransmission |
 | `--switch_us` | 0 | Time a DSP core loses when it moves to the other RAT, out of its 128 µs window per slot |
 | `--jitter`, `--headroom` | 0 | Random variation of the DSP load, and the margin planned for it |
+| `--burst` | 40 | Mean size of one burst, in resource blocks |
+| `--weight6` | 0.5 | Share of the shared blocks guaranteed to 6G |
+| `--fixed5`, `--fixed6` | 8, 4 | Blocks always reserved for fixed signals |
+| `--max_tx` | 4 | Transmissions before a block is lost |
+| `--tb_rb` | 32 | Largest transport block, in resource blocks |
+| `--slots`, `--warmup` | 10,000, 500 | Run length in 500 µs slots, and slots left out of the statistics |
+| `--seed`, `--seeds` | 1, 5 | First random seed, and number of runs to average |
+| `--experiment` | – | `share`, `cost`, `pool`, `harq`, `jitter`, `switch`, `switch-stress` or `all` |
+| `--csv` | – | File for all results and settings |
+
+With P3, `--cores` and `--banks` are the size of each RAT's own pool.
+
+**Output columns**
+
+| Column | Meaning |
+| :--- | :--- |
+| `5G Gbps`, `6G Gbps` | Data delivered without errors |
+| `5G p99 ms`, `6G p99 ms` | Latency that 99% of the data stays below, from arrival to decoding |
+| `6G retx` | Share of sent 6G blocks that are retransmissions |
+| `5G late`, `6G late` | Share of slots in which the DSP work was not finished in time |
+| `used cores` | Average number of DSP cores in use |
+| `moves/slot` | Average number of cores that change RAT per slot |
+| `HARQ MB` | Largest memory needed for soft values of failed blocks |
+| `overload` | Yes if less than 98% of the traffic is delivered |
+
+The CSV file also holds the mean latency, lost blocks, CM banks used and queue length.
 
 **Results**
 
@@ -1124,11 +1439,23 @@ At a cost of 1.5, 12 cores bring 6G back to 8.5 ms, and 10 cores are overloaded.
 
 Large bursts average 160 blocks instead of 40. A core stays with its last RAT until the other one needs it, so only 0.3 to 1.2 cores move per slot. The arbitrator knows the lost time and assigns extra cores to make up for it, so switching causes no late slots.
 
+*Pool size and CM banks, with equal traffic and equal cost:*
+
+| Setup | Latency (5G / 6G) | Result |
+| :--- | ---: | :--- |
+| 11 cores, 11 banks per half | 7.7 / 7.7 ms | Reference |
+| 10 cores | 7.7 / 7.6 ms | Enough for this load |
+| 9 cores | 8.4 / 42.5 ms | Too small |
+| 10 banks per half | 7.5 / 7.8 ms | Enough for this load |
+| 9 banks per half | 7.1 / 19.0 ms | Too small |
+| 8 banks per half | **Overload** | The CM limits the carrier, not the DSP pool |
+
 **What this shows**
 
 - **A shared pool of 11 cores performs like two separate pools of 10.** This confirms Case 1 with queues and HARQ included. It still holds when each move costs a core up to 50 µs. At 100 µs, latency rises by about 15% to 30% and throughput stays the same.
 - **A static split fails when traffic is uneven.** One RAT is overloaded while cores of the other stay idle.
 - **The 6G compute cost matters most.** At 80% load, 11 cores are enough only while a 6G block costs less than about 1.5 times a 5G block.
+- **Memory can be the limit too.** With 8 banks per half the carrier is overloaded although DSP cores are free, so size cores and CM together.
 - **Plan for variation.** About 10% headroom is needed if the DSP load varies by 5%.
 
 **Limits of the simulator:** one carrier, one direction, one cell. It has no users, beams, TDD pattern, control channel limits or link adaptation. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
@@ -1143,6 +1470,8 @@ Large bursts average 160 blocks instead of 40. A core stays with its last RAT un
 | **Compute power** | The specification gives a cell-site compute envelope of 100–300 W but models 450 W and 720 W of baseband power per site. Decide which limit applies before using power as a constraint. |
 | **DSP and CM sizes** | Based on an assumed 10 GFLOPS per core and 256 KB per bank. They are not figures for any Ericsson product. |
 | **Arbitrator** | A proposal built on public information. It splits whole resource blocks and leaves out beams, multi-user MIMO, uplink power and neighbor-cell interference. |
+| **Control channels** | The 5G control region can take about 16% of downlink resources ([section 2.3](#23-from-dss-to-mrss)). The simulator leaves it out, so its throughput is optimistic. |
+| **Security** | Isolation between RATs, vendors and AI tenants is described in section A6 but not modelled. |
 | **Timing budget** | Design targets from the specification, not measurements. |
 | **Power and cost** | Model outputs that depend on the assumptions in section A4. |
 | **Not covered** | Mobility, core network performance and O-RAN interfaces. |
@@ -1223,7 +1552,7 @@ To achieve commercial viability and meet strict energy-per-bit targets, 6G hardw
 
 Scaling the single-site architecture across a **1,000-site regional metro network** over a 5-year deployment horizon demonstrates massive cumulative sustainability and capital efficiency gains. Carbon emissions are modeled using a standard grid emission factor of `0.385 metric tons CO₂ / MWh` (`385 g CO₂/kWh`).
 
-#### A5.1 Cumulative 5-Year Energy, Carbon & Cash Flow (1,000 Sites)
+#### A4.4 Cumulative 5-Year Energy, Carbon & Cash Flow (1,000 Sites)
 
 | 1,000-Site Network Metric (5-Year Cumulative) | Dedicated 5G SA (ASIC RAN-Only) | Dedicated 5G SA + Siloed Edge AI | Converged 6G AI-RAN (Giga-MIMO + RIS) | 6G Net Advantage (vs. 5G+AI) |
 | :--- | :--- | :--- | :--- | :--- |
@@ -1239,7 +1568,7 @@ Scaling the single-site architecture across a **1,000-site regional metro networ
 
 *Note: Compared against the Dedicated 5G RAN-Only baseline, the 1,000-site Converged 6G rollout saves **22,995 MWh** of electricity, abates **8,853 metric tons of CO₂**, and reduces 5-year net cash outflow by **$25.18M** while delivering 3.4x higher network capacity.*
 
-#### A5.2 Regional Market TCO Sensitivity (Per-Site 5-Year Net TCO)
+#### A4.5 Regional Market TCO Sensitivity (Per-Site 5-Year Net TCO)
 
 Because electricity tariffs and outdoor cooling efficiency (PUE) vary globally, the table below models per-site 5-year Net TCO across three distinct regional profiles. Site power, CapEx, lease and maintenance, and AIaaS revenue are held at the section A4 baseline values:
 
@@ -1273,8 +1602,9 @@ Deploying the converged 6G AI-RAN architecture trades higher upfront silicon com
 | **Consolidated Footprint vs. Blast Radius** | Removes separate edge AI servers, cutting cabinet lease/maintenance by **11.9%** and avoiding tower climbs for 6G upgrades. | Hosting RAN, ISAC, and third-party AI on one physical server expands the failure and cybersecurity blast radius. | Isolate RAN and AI domains via **IOMMU / SR-IOV hardware memory protection**, separate DPU cryptographic roots of trust, and automated neighboring-cell failover upon node fault. |
 | **Orchestration Agility vs. Determinism** | Enables seamless software-defined migration from 5G NR to 6G FR3 waveforms across 3GPP releases. | Complex sub-millisecond timing (73.2 μs round-trip) increases software integration and lifecycle testing overhead. | Lock L1/L2 deterministic pipelines into validated **immutable real-time containers** pinned to VC0/HBM partitions, decoupling 3GPP firmware updates from rapid AI model CI/CD pipelines. |
 
-Two further points apply during rollout:
+Three further points apply during rollout:
 
+* **Thermal and Power Density at the Edge:** Placing Giga-MIMO baseband and edge AI GPUs together raises the heat per cabinet (2.58 kW of IT load). Power capping in hardware must give the L1 radio slices priority over AI inference, so that thermal throttling never causes radio frame drops.
 * **Memory Bandwidth vs. Compute FLOPS:** 6G AI-PHY algorithms and ISAC radar processing are heavily memory-bandwidth bound rather than compute bound. Selecting accelerators with integrated High Bandwidth Memory (`HBM3e`, `> 3 TB/s`) and Coherent `CXL 3.0` memory pooling delivers superior performance-per-watt compared to scaling discrete CPU/GPU cards over standard DDR5/PCIe lanes.
 * **Brownfield Coexistence (Dynamic Spectrum & Hardware Sharing):** During early 6G rollouts, the same edge hardware must simultaneously process legacy 5G NR carriers and new 6G FR3 carriers. Software-defined tensor baseband processors allow operators to shift compute partitions between 5G and 6G waveforms via firmware updates as user device penetration grows, avoiding costly tower climbs and hardware swaps.
 
@@ -1282,7 +1612,7 @@ Two further points apply during rollout:
 
 Running 5G, 6G and AI on one compute pool makes the accelerator a central design decision. NVIDIA, for example, says its AI Aerial platform can allocate 5G and AI workloads dynamically on the same GPU and move to 6G through a software upgrade [[5]](#references). These are vendor claims.
 
-The rest of this section comes from the [NVIDIA vs. Huawei comparison](./5G_vs_6G_Hardware_Partitioning_Combined.pdf) (December 2026, pages 10–13 of the combined PDF), which looks at data-centre accelerators. These chips exceed the 100–300 W cell-site compute envelope given in the specification, so the comparison is more relevant to regional or central sites than to the cell site.
+The rest of this section comes from an earlier NVIDIA and Huawei comparison (December 2026), which looks at data-centre accelerators. These chips exceed the 100–300 W cell-site compute envelope given in the specification, so the comparison is more relevant to regional or central sites than to the cell site.
 
 In short, the comparison finds that NVIDIA leads by 3 to 4 years on individual chips: compute density, memory bandwidth, energy efficiency and software maturity. Huawei, limited by U.S. export controls on advanced lithography, reaches similar or higher total compute per system by linking many more chips with optical interconnects, at the cost of much higher power use.
 
@@ -1343,26 +1673,78 @@ The comparison draws on manufacturer disclosures and independent analyses (Epoch
 
 3GPP Release 20 covers the 6G studies, and Release 21 will be the first normative 6G release [[6]](#references).
 
-| Release 21 milestone | Date |
+| Milestone [[9]](#references) | Date |
 | :--- | :--- |
-| Package approval and Stage 1 freeze | March 2027 |
-| Stage 2 freeze | June 2028 |
-| Stage 3 freeze | December 2028 |
-| ASN.1 / OpenAPI freeze | March 2029 |
+| Study of the 6G radio interface starts | June 2025 |
+| Study of 6G scenarios and requirements approved | June 2026 |
+| Normative radio work starts | March 2027 |
+| Study of the 6G radio interface due | June 2027 |
+| Release 21: package approval and Stage 1 freeze | March 2027 |
+| Release 21: Stage 2 freeze | June 2028 |
+| Release 21: Stage 3 freeze | December 2028 |
+| Release 21: ASN.1 / OpenAPI freeze | March 2029 |
 
 Until then, the 6G hardware described here is a target design rather than a standardised product.
 
+## Reference D: abbreviations
+
+| Term | Meaning |
+| :--- | :--- |
+| **BLER** | Block error rate |
+| **CM** | Common memory, shared by the DSP cores |
+| **CORESET** | Control resource set, the region that carries control messages |
+| **CSI** | Channel state information |
+| **CXL** | Compute Express Link, a coherent link between processors and memory |
+| **DFE** | Digital front end in the radio unit |
+| **DPU** | Data processing unit, a network card with its own processors |
+| **DSP** | Digital signal processor |
+| **DSS** | Dynamic spectrum sharing between LTE and 5G |
+| **DU** | Distributed unit, the baseband part of the RAN |
+| **EM** | External memory |
+| **EMCA** | Ericsson many-core architecture |
+| **FDD, TDD** | Frequency and time division duplex |
+| **FEC** | Forward error correction |
+| **FR1, FR2, FR3** | Frequency ranges: below 7.125 GHz, millimeter wave, and 7 to 24 GHz (FR3 is an informal name) |
+| **HARQ** | Hybrid automatic repeat request: failed blocks are sent again and combined |
+| **HBM** | High-bandwidth memory |
+| **IQ** | In-phase and quadrature samples of the radio signal |
+| **ISAC** | Integrated sensing and communication |
+| **LDM** | Local data memory of one DSP core |
+| **LDPC** | Low-density parity-check code, used for data channels |
+| **MAC, RLC, PDCP, RRC** | Protocol layers above the physical layer |
+| **MIG** | Multi-Instance GPU, hardware partitioning of a GPU |
+| **MMSE** | Minimum mean square error, a common equalizer type |
+| **MRSS** | Multi-RAT spectrum sharing between 5G and 6G |
+| **NR** | New Radio, the 5G radio interface |
+| **PDCCH** | Physical downlink control channel |
+| **PTP** | Precision Time Protocol (IEEE 1588) |
+| **PUE** | Power usage effectiveness: total facility power divided by IT power |
+| **RAN** | Radio access network |
+| **RAT** | Radio access technology, such as LTE, 5G or 6G |
+| **RB** | Resource block, 12 subcarriers. Called "block" in this document |
+| **RDMA, RoCE** | Remote direct memory access, and its version over Ethernet |
+| **RIS** | Reconfigurable intelligent surface |
+| **RRM** | Radio resource management |
+| **RU** | Radio unit |
+| **SCS** | Subcarrier spacing |
+| **SSB** | Synchronization signal block |
+| **TCO** | Total cost of ownership |
+| **TTI** | Transmission time interval |
+| **UPF** | User plane function of the core network |
+| **XR** | Extended reality |
+
 ## Documents in this repository
 
-All source documents are in one bookmarked file: [5G_vs_6G_Hardware_Partitioning_Combined.pdf](./5G_vs_6G_Hardware_Partitioning_Combined.pdf).
+| File | Contents |
+| :--- | :--- |
+| [README.md](./README.md) | This document |
+| [5G_vs_6G_Hardware_Partitioning_Combined.pdf](./5G_vs_6G_Hardware_Partitioning_Combined.pdf) | The same content as one PDF, with table of contents, bookmarks and page numbers |
+| [mrss-arbitrator-design.svg](./mrss-arbitrator-design.svg) | Diagram of the arbitrator design |
+| [rrm-sharing-5g-6g.svg](./rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
+| [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
+| [sim/test_mrss_sim.py](./sim/test_mrss_sim.py) | Tests for the simulator |
 
-| Pages | Document | Contents |
-| :--- | :--- | :--- |
-| 1–4 | Specification v4 | Latest version |
-| 5–9 | Specification v3 | Previous version, including its own timing budget |
-| 10–13 | NVIDIA vs. Huawei AI chips | Source of the comparison in [Reference B](#reference-b-accelerators) |
-
-[Reference A](#reference-a-specification) combines v3 and v4.
+The PDF replaces three earlier documents: specification v3, specification v4 and the NVIDIA and Huawei comparison. Their content is now in section 9.3 and References A and B. The original pages remain in the Git history.
 
 ## References
 
@@ -1380,6 +1762,10 @@ All source documents are in one bookmarked file: [5G_vs_6G_Hardware_Partitioning
 12. U. Challita and D. Sandberg, [Deep Reinforcement Learning for Dynamic Spectrum Sharing of LTE and NR](https://arxiv.org/abs/2102.11176), arXiv, 2021.
 13. D. Fahlborg, [Measuring one-way Packet Delay in a Radio Network](https://liu.diva-portal.org/smash/get/diva2:1218215/FULLTEXT01.pdf), Master's thesis, Linköping University, 2018.
 14. J. Joy, [Evaluating Temporal Decoupling in a Virtual Platform](https://www.diva-portal.org/smash/get/diva2:1530379/FULLTEXT01.pdf), Master's thesis, KTH.
+15. The Mobile Network, [Operators back 5G - 6G spectrum sharing, but call for more work](https://the-mobile-network.com/2026/09/operators-back-5g-6g-spectrum-sharing-but-call-for-more-work/), 2026.
+16. Computerworld, [MWC: When it comes to 6G, Apple is a leader, not a follower](https://www.computerworld.com/article/4137355/mwc-when-it-comes-to-6g-apple-is-a-leader-not-a-follower.html), 2026.
+17. G. Daniels, [Asia-Pacific tables a golden band for 6G](https://6gfutures.substack.com/p/asia-pacific-tables-a-golden-band), 6G Futures, 2026.
+18. J. P. Tomás, [Samsung, KT validate 7 GHz 6G in field trial](https://rcrwireless.com/20260223/carriers/samsung-kt-6g), RCR Wireless, 2026.
 
 ## License
 
