@@ -21,6 +21,10 @@ Hardware partitioning between 5G and 6G splits physical compute and radio resour
   - [6. Low-Level Memory & PCIe/CXL Bus Timing Budget (Sub-Millisecond L1/ISAC)](#6-low-level-memory--pciecxl-bus-timing-budget-sub-millisecond-l1isac)
   - [7. Operational Trade-Offs & Deployment Analysis](#7-operational-trade-offs--deployment-analysis)
 - [Accelerator choice](#accelerator-choice)
+  - [Chip specifications](#chip-specifications)
+  - [Rack and SuperNode systems](#rack-and-supernode-systems)
+  - [Where each company leads](#where-each-company-leads)
+  - [Outlook for 2026–2028](#outlook-for-20262028)
 - [Standards timeline](#standards-timeline)
 - [Documents in this repository](#documents-in-this-repository)
 - [References](#references)
@@ -269,15 +273,57 @@ Two further points apply during rollout:
 
 Running 5G, 6G and AI on one compute pool makes the accelerator a central design decision. NVIDIA, for example, says its AI Aerial platform can allocate 5G and AI workloads dynamically on the same GPU and move to 6G through a software upgrade [[5]](#references). These are vendor claims.
 
-The [NVIDIA vs. Huawei comparison](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) looks at data-centre accelerators:
+The rest of this section comes from the [NVIDIA vs. Huawei comparison](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) (December 2026), which looks at data-centre accelerators. These chips exceed the 100–300 W cell-site compute envelope given in the specification, so the comparison is more relevant to regional or central sites than to the cell site.
 
-| | Huawei Ascend 910C | NVIDIA B200 / B300 |
-| :--- | ---: | ---: |
-| BF16 / FP16 compute | ~750–780 TFLOPS | 2,250–2,500 TFLOPS |
-| Memory bandwidth | 3.2 TB/s | 8.0 TB/s |
-| Thermal design power | ~600 W | 1,000–1,400 W |
+In short, the comparison finds that NVIDIA leads by 3 to 4 years on individual chips: compute density, memory bandwidth, energy efficiency and software maturity. Huawei, limited by U.S. export controls on advanced lithography, reaches similar or higher total compute per system by linking many more chips with optical interconnects, at the cost of much higher power use.
 
-These chips exceed the 100–300 W cell-site compute envelope given in the specification, so the comparison is more relevant to regional or central sites than to the cell site.
+### Chip specifications
+
+| Specification | Huawei Ascend 910C (2025 dual-die flagship) | Huawei Ascend 950 (2026 PR / DT series) | NVIDIA H100 / H200 (Hopper) | NVIDIA B200 / B300 (Blackwell / Ultra) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Process node** | Domestic 7nm-class (SMIC) | Domestic 7nm-class (SMIC) | TSMC 4nm (4N) | TSMC 4nm (4NP dual-die) |
+| **BF16 / FP16 compute** | ~750–780 TFLOPS (~76–79% of H100) | ~500–1,000 TFLOPS (variant dependent) | 989 TFLOPS (dense) | 2,250–2,500 TFLOPS |
+| **FP8 / FP4 throughput** | No native FP8/FP4 hardware support | 1,000 TFLOPS (FP8)<br>2,000 TFLOPS (FP4) | 1,979 TFLOPS (FP8)<br>No native FP4 | 4,500–5,000 TFLOPS (FP8)<br>9,000–15,000 TFLOPS (FP4) |
+| **Memory capacity** | 128 GB HBM2e / HBM3 | 112–128 GB HiBL 1.0 (PR)<br>144 GB HiZQ 2.0 (DT) | 80 GB HBM3 (H100)<br>141 GB HBM3e (H200) | 180–192 GB HBM3e (B200)<br>288 GB HBM3e (B300) |
+| **Memory bandwidth** | 3.2 TB/s | 1.4–1.6 TB/s (950PR)<br>4.0 TB/s (950DT) | 3.35 TB/s (H100)<br>4.80 TB/s (H200) | 8.0 TB/s |
+| **Chip interconnect** | UnifiedBus (~350 GB/s) | UnifiedBus 2.0 (up to 2 TB/s) | NVLink 4 (900 GB/s) | NVLink 5 (1.8 TB/s) |
+| **Thermal design power (TDP)** | ~600 W | ~900 W (950PR) | 700 W (SXM) | 1,000–1,400 W |
+| **Energy efficiency (BF16)** | ~0.80 W per TFLOP | ~1.80 W per TFLOP | ~0.71 W per TFLOP | ~0.44–0.56 W per TFLOP |
+
+### Rack and SuperNode systems
+
+| System metric | Huawei CloudMatrix 384 / Atlas 950 SuperPoD | NVIDIA GB200 / GB300 NVL72 |
+| :--- | :--- | :--- |
+| **Accelerators per domain** | 384 Ascend 910C chips (CloudMatrix 384)<br>1,024 to 8,192+ chips (Atlas 950/960 SuperPoDs) | 72 Blackwell GPUs + 36 Grace CPUs in one NVLink domain |
+| **Physical footprint** | 16 racks (CloudMatrix 384), up to 160 cabinets for full SuperPoDs | 1 liquid-cooled rack |
+| **Total compute** | ~300 PFLOPS (dense BF16, CloudMatrix 384), 1.7× GB200 NVL72 | ~180 PFLOPS (dense BF16, GB200 NVL72)<br>Up to 1,080 PFLOPS FP4 (GB300 NVL72) |
+| **Total pooled memory** | ~49 TB HBM (CloudMatrix 384), 3.6× GB200 NVL72 | 13.8 TB HBM3e (GB200 NVL72)<br>Up to 20.7 TB HBM3e (GB300 NVL72) |
+| **Total power draw** | ~559 kW (CloudMatrix 384), nearly 3.9× NVL72 | ~120–145 kW per NVL72 rack |
+| **Power efficiency (BF16)** | ~1.87 W per TFLOP, including networking and CPUs | ~0.81 W per TFLOP, ~2.3× more efficient |
+
+### Where each company leads
+
+**NVIDIA**
+
+- **Speed per chip:** Blackwell delivers about 3× the BF16 compute of the Ascend 910C and up to 7× the low-precision throughput of the Ascend 950. FP8 and FP4 are supported natively.
+- **Memory bandwidth:** memory feeds the compute cores 2× to 5× faster than on Ascend chips, which avoids stalls in memory-bound AI workloads. Up to 22 TB/s is planned for Rubin with HBM4.
+- **Power and density:** better efficiency lowers total cost of ownership where grid capacity, floor space or cooling is limited.
+- **Software:** CUDA, cuDNN, TensorRT-LLM and NCCL have had nearly two decades of optimization and work with almost all AI frameworks.
+- **Supply:** an estimated ~6 million accelerators in 2026 against ~1.5 million for Huawei, or roughly 25× the newly shipped compute capacity.
+
+**Huawei**
+
+- **Scale-up size:** the optical UnifiedBus links 384 chips in CloudMatrix 384, and up to 8,192 in Atlas SuperPoDs, as one flat, low-latency, all-to-all network. A single NVLink domain is limited to 72–144 GPUs.
+- **Pooled memory:** the larger shared HBM pool suits very large Mixture-of-Experts (MoE) models and long-context KV-cache inference.
+- **Availability in China:** U.S. export controls block Blackwell chips from China, and Beijing restricts domestic firms from relying on approved H200 imports. Huawei offers a domestic, state-subsidized supply.
+- **Low-cost power:** China's abundant, subsidized grid capacity offsets the higher power draw.
+
+### Outlook for 2026–2028
+
+- **NVIDIA** is moving to the Rubin architecture (HBM4, NVLink 6) and aims to widen its single-chip lead from 7× to over 15×.
+- **Huawei** is limited more by domestic HBM production than by logic wafer capacity. It is focusing on 3D die-stacking, its own memory standards (HiBL / HiZQ), optical interconnects and its CANN software stack, which already powers models such as DeepSeek, Qwen and Baichuan in China.
+
+The comparison draws on manufacturer disclosures and independent analyses (Epoch AI, SemiAnalysis, OS Power and Spheron Network, 2025–2026). FLOPS figures are theoretical dense matrix throughput unless noted.
 
 ## Standards timeline
 
@@ -298,7 +344,7 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | :--- | :--- |
 | [Specification v4 (PDF)](./5G_vs_6G_Hardware_Partitioning_Specification-v4.pdf) | Latest version |
 | [Specification v3 (PDF)](./5G_vs_6G_Hardware_Partitioning_Specification-v3.pdf) | Previous version, including its own timing budget |
-| [NVIDIA vs. Huawei AI chips (PDF)](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) | Chip and rack-level comparison of AI accelerators |
+| [NVIDIA vs. Huawei AI chips (PDF)](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) | Source of the comparison in [Accelerator choice](#accelerator-choice) |
 
 The [full specification](#full-specification) above combines both versions.
 
