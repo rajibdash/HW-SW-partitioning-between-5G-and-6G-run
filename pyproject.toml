@@ -1,0 +1,10 @@
+# Settings for editors and type checkers. The repository needs no installation.
+#
+# Author: Rajib Dash
+
+[tool.pyright]
+# The simulators and tools are scripts in these folders. Tests add them to the search path when
+# they start, which an editor cannot see. Without this, it reports missing imports.
+extraPaths = ["sim", "tools"]
+pythonVersion = "3.11"
+typeCheckingMode = "off"

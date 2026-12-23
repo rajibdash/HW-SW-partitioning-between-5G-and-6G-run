@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,6 +78,18 @@ class CppArbitrator(unittest.TestCase):
                 need = (273, 0) if name.endswith("5") else (0, 273)
                 decisions.append(replace(PLAIN, cfg=cfg, owned=(n - n // 2, n // 2), need=need))
         self.assertTrue(all(sum(d.decide()[:2]) == 273 for d in decisions))
+        self.assert_same(decisions)
+
+    def test_all_combinations(self):
+        """Every combination of policy, TDD, beams, moving cores, 6G cost and headroom."""
+        decisions = []
+        for policy, tdd, beams, switch, cost6, headroom in product(
+                ("P1", "P2", "P3"), ("", "DDDSU"), (1, 2, 4), (0.0, 25.0), (1.0, 1.5),
+                (0.0, 0.1)):
+            decisions += recorded_decisions(Config(
+                policy=policy, tdd=tdd, beams=beams, switch_us=switch, cost6=cost6,
+                headroom=headroom, cores=16, banks=16, slots=60, warmup=10))
+        self.assertGreater(len(decisions), 144 * 50)
         self.assert_same(decisions)
 
     def test_largest_demand(self):

@@ -1,0 +1,24 @@
+{
+    // Tasks for VS Code. Author: Rajib Dash
+    // Cmd+Shift+B (Ctrl+Shift+B) builds the C++ program. It has two source files, so compiling
+    // only the open file fails with "undefined symbols".
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build C++ arbitrator",
+            "type": "shell",
+            "command": "python3 tools/cpp_arbitrator.py --build",
+            "options": { "cwd": "${workspaceFolder}" },
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "Run all tests",
+            "type": "shell",
+            "command": "python3 -m unittest discover -s tests",
+            "options": { "cwd": "${workspaceFolder}" },
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": []
+        }
+    ]
+}

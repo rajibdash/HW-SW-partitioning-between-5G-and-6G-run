@@ -148,6 +148,8 @@ def to_html(text):
     start = text.index("## Contents")
     end = text.index("\n## ", start) + 1
     text = "## About this document\n" + text[:start] + text[end:]
+    # Badges are pictures from the internet that only make sense on GitHub
+    text = re.sub(r"<!-- badges.*?<!-- /badges -->\n", "", text, flags=re.S)
     # Collapsed parts are shown in full
     text = re.sub(r"</?details>\n", "", text)
     text = re.sub(r"<summary>(.*?)</summary>", r"**\1**", text)

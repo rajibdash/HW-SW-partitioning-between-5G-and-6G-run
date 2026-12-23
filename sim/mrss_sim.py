@@ -838,12 +838,12 @@ def device_flows(flows, cfg, loads, uplink, tag="", freq_ghz=3.5, ports=64, live
     cfg is a Config, or a Site of multi_carrier.py, which has the same settings. loads are the
     loads of the flows, and give the border between 5G and 6G in the own cell. uplink is None
     without a power limit. tag separates the random streams of different carriers. live holds
-    the LiveNeighbors of (5G, 6G) in downlink, if the neighbor cells are simulated as well.
+    the LiveNeighbors of each flow, if the neighbor cells are simulated as well.
     """
     result = []
     for f, flow in enumerate(flows):
         limited = uplink if f >= 2 else None
-        neighbors = live[f] if live and f < 2 else None
+        neighbors = live[f] if live and (f < 2 or limited) else None
         if cfg.nb_load and (f < 2 or limited):
             first = f - f % 2
             both = loads[first] + loads[first + 1]
@@ -907,11 +907,13 @@ def run_cell(cfg, arrivals=None, trace=None, limits=None, live=None, loads=None)
     TDD pattern, two more numbers can follow for the uplink of 5G and 6G.
     trace: optional list that receives one dict per slot.
     limits: optional Limits with extra rules, such as a border between 5G and 6G.
-    live: optional LiveNeighbors for (5G, 6G) in downlink, instead of nb_load.
+    live: optional LiveNeighbors for each flow, instead of nb_load.
     loads: optional function that returns (load5, load6) for a slot, if the traffic changes.
+    With a TDD pattern, it also returns ul5 and ul6.
 
-    This is a generator. After each slot it gives (blocks on the air as (5G, 6G), flows). At the
-    end it returns (dict of results, flows).
+    This is a generator. After each slot it gives (blocks, streams, flows). blocks are the blocks
+    on the air as (5G, 6G), and streams counts a block once for each device that shares it. At
+    the end it returns (dict of results, flows).
     """
     if cfg.policy not in ("P1", "P2", "P3"):
         raise ValueError("policy must be P1, P2 or P3")
@@ -992,7 +994,8 @@ def run_cell(cfg, arrivals=None, trace=None, limits=None, live=None, loads=None)
                 flow.report(slot - 1)
         # 2. New traffic
         if loads:
-            flows[0].load, flows[1].load = (load * share[0] for load in loads(slot))
+            for f, load in enumerate(loads(slot)):
+                flows[f].load = load * share[f >= 2]
         for f, flow in enumerate(flows):
             if arrivals is None:
                 flow.arrive(slot, traffic[f], cfg.burst, counted)
@@ -1009,7 +1012,7 @@ def run_cell(cfg, arrivals=None, trace=None, limits=None, live=None, loads=None)
             while not kind(known_at - 1).uplink:
                 known_at += 1
         slots_of[now.uplink] += counted
-        on_air = list(fixed)
+        on_air, streams = list(fixed), list(fixed)
         for r in (0, 1):
             f = first_flow + r
             flow = flows[f]
@@ -1020,7 +1023,8 @@ def run_cell(cfg, arrivals=None, trace=None, limits=None, live=None, loads=None)
             if control:
                 flow.stat["served"] = flow.stat.get("served", 0) + flow.served * counted
             sent_rb = sum(b.rb for b in sent)
-            on_air[r] += sent_rb
+            on_air[r] += flow.width if cfg.beams > 1 else sent_rb
+            streams[r] += sent_rb
             work = ((flow.dsp_blocks(sent) + fixed[r]) * CORES_PER_RB
                     * (cfg.cost5, cfg.cost6)[r] * now.core)
             noise = max(0.0, 1 + load_rng.gauss(0, 1) * cfg.jitter)
@@ -1084,7 +1088,7 @@ def run_cell(cfg, arrivals=None, trace=None, limits=None, live=None, loads=None)
             trace.append(dict(slot=slot, uplink=now.uplink, rb=tuple(rb), cores=tuple(cores),
                               banks=tuple(banks), capacity=tuple(capacity), moved=moved,
                               need=tuple(need), prio=tuple(prio)))
-        yield on_air, flows
+        yield on_air, streams, flows
 
     n = cfg.slots - cfg.warmup
     result = {f.name: getattr(cfg, f.name) for f in fields(cfg)}

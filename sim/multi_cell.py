@@ -6,10 +6,13 @@ real network, every cell moves its border all the time. A block can then have 5G
 whether cells should agree on a common border or each choose freely.
 How: seven cells run side by side, slot by slot. Each has its own traffic, DSP pool, memory and
 arbitrator, all from mrss_sim.py. The blocks that a cell sends become interference in the others.
+With --tdd, this is done for downlink and uplink, and with --beams, devices share blocks.
 
 Examples:
   python3 sim/multi_cell.py                                         # every cell decides freely
   python3 sim/multi_cell.py --border common --margin 27             # a common border
+  python3 sim/multi_cell.py --tdd DDDSU --load 0.3 --ul_load 0.2    # downlink and uplink
+  python3 sim/multi_cell.py --beams 2 --cores 30 --banks 40         # two devices per block
   python3 sim/multi_cell.py --experiment all                        # all tables of the README
 
 Author: Rajib Dash
@@ -25,8 +28,9 @@ from dataclasses import dataclass, fields, replace
 if sys.version_info < (3, 11):
     sys.exit("This simulator needs Python 3.11 or later.")
 
+from models.beams import sharing_levels
 from models.neighbors import SITES, LiveNeighbors
-from mrss_sim import CARRIER_RB, SLOT_MS, Config, Limits, percentile, run_cell
+from mrss_sim import CARRIER_RB, SLOT_MS, Config, Limits, frame, percentile, run_cell
 
 CELLS = 7
 # Neighbor in direction k (30, 90, ... 330 degrees) of cell c is cell (c + NEXT[k]) % 7. The
@@ -35,6 +39,7 @@ NEXT = (1, 3, 2, 6, 4, 5)
 WINDOW = 20                    # slots over which a base station averages the interference
 SMALLEST = 27                  # a common border leaves each RAT at least 10% of the carrier
 BORDERS = ("free", "fixed", "common")
+DOWN, UP = ("5g", "6g"), ("ul_5g", "ul_6g")     # names of the flows in the results
 
 
 @dataclass(frozen=True)
@@ -49,6 +54,10 @@ class Network:
     margin: int = 0            # blocks by which a cell may cross a fixed or common border
     update_ms: float = 100.0   # time between two updates of a common border
     load: float = 0.4          # new traffic of both RATs, as a share of the carrier
+    tdd: str = ""              # slot pattern of all cells such as DDDSU, empty for downlink only
+    ul_load: float = 0.2       # new uplink traffic, as a share of the uplink slots (with tdd)
+    ul_power: float = 23.0     # transmit power of a device in dBm (with tdd)
+    beams: int = 1             # devices that can share a block in every cell: 1, 2 or 4
     share6: float = 0.5        # 6G part of the traffic, on average
     spread: float = 0.0        # difference between cells: from share6 - spread to share6 + spread
     swing: float = 0.0         # change over time: share6 moves up and down by this much
@@ -75,9 +84,23 @@ class Network:
         if self.spread < 0 or self.swing < 0 or not (
                 self.spread + self.swing <= self.share6 <= 1 - self.spread - self.swing):
             raise ValueError("share6 with spread and swing must stay between 0 and 1")
+        if self.tdd and (self.ul_load < 0 or self.ul_power <= 0):
+            raise ValueError("ul_load must be at least 0, and ul_power positive")
+        sharing_levels(self.beams)                         # these two refuse wrong values
+        frame(self.config())
+
+    def config(self):
+        """The settings of a single cell for mrss_sim.py, without its seed."""
+        up = {"tdd": self.tdd, "ul5": self.ul_load * (1 - self.share6),
+              "ul6": self.ul_load * self.share6, "ul_power": self.ul_power} if self.tdd else {}
+        return Config(slots=self.slots, warmup=self.warmup, weight6=self.weight6,
+                      cost6=self.cost6, cores=self.cores, banks=self.banks, burst=self.burst,
+                      load5=self.load * (1 - self.share6), load6=self.load * self.share6,
+                      cell_m=self.cell_m, beam_db=self.beam_db, beams=self.beams, **up)
 
     def loads(self, cell):
-        """The function slot -> (load5, load6) of one cell, for run_cell().
+        """The function slot -> loads of one cell, for run_cell(): (load5, load6), and with TDD
+        also the two for uplink. Both directions have the same 6G share.
 
         The 6G shares of the cells are spread evenly. All cells swing at the same time, as
         when users of a whole area change their behavior.
@@ -88,7 +111,8 @@ class Network:
             """Loads of one slot."""
             share = middle + self.swing * math.sin(2 * math.pi * slot * SLOT_MS / self.swing_ms)
             share = min(1.0, max(0.0, share))
-            return self.load * (1 - share), self.load * share
+            down = self.load * (1 - share), self.load * share
+            return (*down, self.ul_load * (1 - share), self.ul_load * share) if self.tdd else down
         return at
 
 
@@ -96,68 +120,89 @@ class BorderLimits(Limits):
     """The hardware limits of a cell, and a border that its RATs may not cross.
 
     Why here: the arbitrator only asks whether a split fits. A border is therefore one more limit,
-    and the decision rule itself does not change.
+    and the decision rule itself does not change. Downlink and uplink have separate borders,
+    because their traffic can differ. In the short S slot, a border keeps its relative place.
     """
 
     def __init__(self, cfg):
         """Start without a border."""
         super().__init__(cfg)
-        self.most = (CARRIER_RB, CARRIER_RB)
+        self.most = [(CARRIER_RB, CARRIER_RB)] * 2         # downlink, uplink
 
-    def set_border(self, border, margin):
+    def set_border(self, border, margin, uplink=False):
         """Allow 5G the first "border" blocks and 6G the rest, both plus the margin."""
-        self.most = (border + margin, CARRIER_RB - border + margin)
+        self.most[uplink] = (border + margin, CARRIER_RB - border + margin)
 
     def fit(self, rb, slot):
         """True if the split respects the border and fits the hardware."""
-        return rb[0] <= self.most[0] and rb[1] <= self.most[1] and super().fit(rb, slot)
+        most = self.most[slot.uplink]
+        return all(rb[r] <= most[r] * slot.carrier // CARRIER_RB
+                   for r in (0, 1)) and super().fit(rb, slot)
 
 
-def overlap(own, other):
-    """Blocks of one cell that a neighbor also uses, as ((same RAT, other RAT) per own RAT).
+def overlap(own, other, carrier=CARRIER_RB, fixed=(0, 0)):
+    """Data blocks of one cell that a neighbor also uses, as ((same RAT, other RAT) per own RAT).
 
     own and other are the blocks of (5G, 6G). In every cell, 5G fills the carrier from the lower
     end and 6G from the upper end. Example with 273 blocks: 5G on 200 blocks here and 6G on 100
-    blocks next door meet on 27 blocks.
+    blocks next door meet on 27 blocks. carrier is the size of the slot, which is smaller for S.
+    fixed are the first blocks of each RAT, which carry fixed signals in all cells. They always
+    meet each other, but they do not disturb data, so they are not counted.
     """
-    return tuple((min(own[r], other[r]), max(0, own[r] + other[1 - r] - CARRIER_RB))
+    return tuple((max(0, min(own[r], other[r]) - fixed[r]), max(0, own[r] + other[1 - r] - carrier))
                  for r in (0, 1))
 
 
 class Meter:
-    """Measures how much one cell is disturbed by its six neighbors.
+    """Measures how much one cell is disturbed by its six neighbors, in one direction.
+
+    All cells use the same TDD pattern, so downlink only meets downlink, and uplink only uplink.
 
     Why an average: a base station chooses the data rate of a device from measurements of the
     last milliseconds. It cannot know what its neighbors will send in the next slot.
-    How: exponential averages of the own blocks and of the common blocks. Their ratio is
-    the part of the own blocks on which a neighbor is active.
+    How: exponential averages of the own data blocks and of the common ones. Their ratio is
+    the part of the own data blocks on which a neighbor is active. Without own data, the last
+    ratio stays valid, because both averages shrink in the same way.
     """
 
-    def __init__(self, net):
+    def __init__(self, net, fixed=(0, 0)):
         """Create the LiveNeighbors of both RATs, which the devices of the cell will use."""
         self.live = [LiveNeighbors(0.0, net.cell_m, net.beam_db, 64, net.same_db)
                      for _ in (0, 1)]
+        self.fixed = fixed                                 # blocks with fixed signals
         self.own = [0.0, 0.0]
         self.hits = [[[0.0, 0.0] for _ in range(SITES)] for _ in (0, 1)]
-        self.total = [0, 0, 0]                             # own blocks, same RAT, other RAT
+        self.shared = [[0.0, 0.0] for _ in range(SITES)]   # blocks and streams of a neighbor
+        self.total = [0, 0, 0, 0, 0]   # own data, same RAT, other RAT, all own blocks, carrier
 
-    def slot(self, own, others, counted):
-        """Take one slot into account. others are the blocks of the six neighbors."""
+    def slot(self, own, others, counted, streams=None, carrier=CARRIER_RB):
+        """Take one slot into account. others are the blocks of the six neighbors.
+
+        streams are the blocks of the neighbors, counted once for each device on them.
+        """
         keep = 1 - 1 / WINDOW
         for r in (0, 1):
-            self.own[r] = self.own[r] * keep + own[r]
+            self.own[r] = self.own[r] * keep + own[r] - self.fixed[r]
         for site, other in enumerate(others):
-            for r, both in enumerate(overlap(own, other)):
+            beams = 1.0
+            if streams:
+                use = self.shared[site]
+                use[0] = use[0] * keep + sum(other)
+                use[1] = use[1] * keep + sum(streams[site])
+                beams = use[1] / use[0]
+            for r, both in enumerate(overlap(own, other, carrier, self.fixed)):
                 hit = self.hits[r][site]
                 hit[0] = hit[0] * keep + both[0]
                 hit[1] = hit[1] * keep + both[1]
                 busy = hit[0] + hit[1]
-                self.live[r].seen[site] = ((min(1.0, busy / self.own[r]), hit[1] / busy)
-                                           if busy else (0.0, 0.0))
+                self.live[r].seen[site] = ((min(1.0, busy / self.own[r]), hit[1] / busy, beams)
+                                           if busy else (0.0, 0.0, beams))
                 if counted:
                     self.total[1] += both[0]
                     self.total[2] += both[1]
-        self.total[0] += sum(own) * SITES * counted
+        self.total[0] += (sum(own) - sum(self.fixed)) * SITES * counted
+        self.total[3] += sum(own) * SITES * counted
+        self.total[4] += carrier * SITES * counted
 
 
 def new_border(arrived, waiting, slots, old):
@@ -186,45 +231,57 @@ def simulate(net, timeline=None):
     common border is updated from the traffic of all cells, and reaches every arbitrator
     before its next decision.
 
-    timeline: optional list that receives one dict per slot, with the border, the blocks of all
-    cells, and the traffic.
+    timeline: optional list that receives one dict per slot, with the direction, the border for
+    it, the blocks of all cells, and the traffic.
     """
     net.check()
-    cfg = Config(slots=net.slots, warmup=net.warmup, weight6=net.weight6, cost6=net.cost6,
-                 cores=net.cores, banks=net.banks, burst=net.burst,
-                 load5=net.load * (1 - net.share6), load6=net.load * net.share6)
+    cfg = net.config()
+    pattern = frame(cfg)[0]
+    directions = (False, True) if net.tdd else (False,)
     limits, meters, cells = [], [], []
     loads = [net.loads(c) for c in range(CELLS)]
     for c in range(CELLS):
         # Every cell has other random numbers, and the same ones for each kind of border
         own = replace(cfg, seed=f"{net.seed}-cell-{c}")
         limits.append(BorderLimits(own))
-        meters.append(Meter(net))
-        cells.append(run_cell(own, limits=limits[c], live=meters[c].live, loads=loads[c]))
-    border = None
+        meters.append([Meter(net, (cfg.fixed5, cfg.fixed6)) for _ in directions])
+        live = [neighbors for meter in meters[c] for neighbors in meter.live]
+        cells.append(run_cell(own, limits=limits[c], live=live, loads=loads[c]))
+    borders = [None for _ in directions]
+
+    def move(up, border):
+        """Give all cells the same border for one direction."""
+        borders[up] = border
+        for limit in limits:
+            limit.set_border(border, net.margin, up)
     if net.border != "free":
         border = round(CARRIER_RB * (1 - net.weight6))
-        border = min(CARRIER_RB - SMALLEST, max(SMALLEST, border))
-        for limit in limits:
-            limit.set_border(border, net.margin)
+        for up in directions:
+            move(up, min(CARRIER_RB - SMALLEST, max(SMALLEST, border)))
     period = max(1, round(net.update_ms / SLOT_MS))
-    before, path = [0, 0], 0
+    before, path = [0, 0, 0, 0], 0
     for slot in range(net.slots):
-        steps = [next(cell) for cell in cells]
-        blocks = [on_air for on_air, _ in steps]
-        flows = [pair for _, pair in steps]
+        blocks, streams, flows = zip(*(next(cell) for cell in cells))
+        now = pattern[slot % len(pattern)]
         for c, meter in enumerate(meters):
-            meter.slot(blocks[c], [blocks[(c + k) % CELLS] for k in NEXT], slot >= net.warmup)
+            near = [(c + k) % CELLS for k in NEXT]
+            meter[now.uplink].slot(blocks[c], [blocks[n] for n in near], slot >= net.warmup,
+                                   [streams[n] for n in near] if net.beams > 1 else None,
+                                   now.carrier)
         if timeline is not None:
-            timeline.append(dict(slot=slot, border=border, blocks=blocks,
+            timeline.append(dict(slot=slot, uplink=now.uplink, border=borders[now.uplink],
+                                 carrier=now.carrier, blocks=blocks, streams=streams,
                                  loads=[load(slot) for load in loads]))
         if net.border == "common" and (slot + 1) % period == 0:
-            total = [sum(pair[r].offered for pair in flows) for r in (0, 1)]
-            waiting = [sum(pair[r].backlog() for pair in flows) for r in (0, 1)]
-            target = new_border([total[r] - before[r] for r in (0, 1)], waiting, period, border)
-            before, path, border = total, path + abs(target - border), target
-            for limit in limits:
-                limit.set_border(border, net.margin)
+            for up in directions:
+                pair = (2 * up, 2 * up + 1)
+                total = [sum(cell[f].offered for cell in flows) for f in pair]
+                waiting = [sum(cell[f].backlog() for cell in flows) for f in pair]
+                target = new_border([total[r] - before[pair[r]] for r in (0, 1)], waiting,
+                                    period, borders[up])
+                before[2 * up:2 * up + 2] = total
+                path += abs(target - borders[up])
+                move(up, target)
     return summary(net, cells, meters, path)
 
 
@@ -232,7 +289,7 @@ def summary(net, cells, meters, path):
     """Finish all cells and combine their results.
 
     The latency of a RAT covers the data of all cells together. The worst cell is shown too,
-    because a good average can hide a cell that suffers.
+    because a good average can hide a cell that suffers. Uplink results have "ul" in their name.
     """
     done = []
     for cell in cells:
@@ -242,28 +299,34 @@ def summary(net, cells, meters, path):
             done.append(end.value)
     results = [result for result, _ in done]
     out = {f.name: getattr(net, f.name) for f in fields(net)}
-    for r, name in enumerate(("5g", "6g")):
+    for f, name in enumerate(DOWN + UP if net.tdd else DOWN):
         together = {}
         for _, flows in done:
-            for delay, n in flows[r].latency.items():
+            for delay, n in flows[f].latency.items():
                 together[delay] = together.get(delay, 0) + n
-        stats = [flows[r].stat for _, flows in done]
+        stats = [flows[f].stat for _, flows in done]
         out[f"p99_{name}_ms"] = SLOT_MS * percentile(together, 0.99) if together else 0.0
         out[f"quality_{name}"] = sum(s["data"] for s in stats) / max(1, sum(
             s["first"] for s in stats))
         out[f"offered_{name}_gbps"] = sum(x[f"offered_{name}_gbps"] for x in results) / CELLS
         out[f"goodput_{name}_gbps"] = sum(x[f"goodput_{name}_gbps"] for x in results) / CELLS
         out[f"balance_{name}"] = max((abs(x[f"balance_{name}"]) for x in results))
-    # A cell is overloaded if one of its RATs delivers less than 98% of its traffic
-    out["overloaded"] = sum(any(x[f"goodput_{n}_gbps"] < 0.98 * x[f"offered_{n}_gbps"]
-                                for n in ("5g", "6g")) for x in results)
-    out["worst_ms"] = max(x[f"p99_{n}_ms"] for x in results for n in ("5g", "6g")
-                          if x[f"offered_{n}_gbps"]) if net.load else 0.0
+    for up, names in enumerate((DOWN, UP) if net.tdd else (DOWN,)):
+        end = "_ul" if up else ""
+        # A cell is overloaded if one of its RATs delivers less than 98% of its traffic
+        out["overloaded" + end] = sum(any(
+            x[f"goodput_{n}_gbps"] < 0.98 * x[f"offered_{n}_gbps"] for n in names) for x in results)
+        out["worst_ms" + end] = max((x[f"p99_{n}_ms"] for x in results for n in names
+                                     if x[f"offered_{n}_gbps"]), default=0.0)
+        own, same, other, used, space = (sum(m[up].total[i] for m in meters) for i in range(5))
+        out["busy" + end] = used / space
+        out["met_same" + end], out["met_other" + end] = same / max(1, own), other / max(1, own)
+        sent, width = (sum(flows[2 * up + r].stat[k] for _, flows in done for r in (0, 1))
+                       for k in ("sent", "blocks"))
+        out["devices" + end] = sent / width if width else 1.0
     out["avg_cores"] = sum(x["avg_cores"] for x in results) / CELLS
-    out["late"] = sum(x[f"late_{n}"] for x in results for n in ("5g", "6g")) / CELLS / 2
-    own, same, other = (sum(m.total[i] for m in meters) for i in range(3))
-    out["busy"] = own / SITES / CELLS / CARRIER_RB / (net.slots - net.warmup)
-    out["met_same"], out["met_other"] = same / own, other / own
+    late = DOWN + UP if net.tdd else DOWN
+    out["late"] = sum(x[f"late_{n}"] for x in results for n in late) / CELLS / len(late)
     out["border_path"] = path / (net.slots * SLOT_MS / 1000)       # blocks per second
     return out
 
@@ -276,6 +339,10 @@ def experiments(base):
     kinds = [replace(base, border="free"), replace(base, border="fixed"),
              replace(base, border="common"), replace(base, border="common", margin=27)]
     keys = ("load", "border", "margin")
+    tdd = replace(base, tdd="DDDSU", load=0.3)
+    # Shorter runs for beams, because they need more computing time
+    wide = replace(base, slots=min(base.slots, 3000), warmup=min(base.warmup, 300))
+    pools = ((1, 11, 11), (2, 11, 11), (2, 30, 40))        # beams, DSP cores, CM banks
     return {
         "border": ("Border rules, with the same traffic mix in all cells", keys,
                    [replace(k, load=x) for x in (0.4, 0.45, 0.5) for k in kinds]),
@@ -293,6 +360,21 @@ def experiments(base):
         "receiver": ("Better receivers: the same RAT is suppressed by 10 dB", ("spread", *keys),
                      [replace(k, same_db=10.0, load=x, spread=s)
                       for s, x in ((0.0, 0.6), (0.3, 0.4), (0.3, 0.5)) for k in kinds]),
+        "uplink": ("Downlink and uplink with DDDSU and 23 dBm devices, at 30% downlink load",
+                   ("same_db", "spread", "ul_load", "border"),
+                   [replace(tdd, same_db=d, spread=s, ul_load=u, border=b)
+                    for d, loads in ((3.0, (0.2, 0.3)), (10.0, (0.3,))) for s in (0.0, 0.3)
+                    for u in loads for b in ("free", "common")]),
+        "beams": ("Two devices per block in all cells, for different DSP pools",
+                  ("load", "beams", "cores", "spread", "border"),
+                  [replace(wide, load=x, beams=n, cores=c, banks=m)
+                   for x in (0.4, 0.5, 0.6) for n, c, m in pools]
+                  + [replace(wide, load=0.5, beams=2, cores=30, banks=40, spread=0.3, border=b)
+                     for b in ("free", "common")]),
+        "tdd-beams": ("Beams with DDDSU, 23 dBm devices and 20% uplink load",
+                      ("load", "beams", "cores"),
+                      [replace(wide, tdd="DDDSU", load=x, beams=n, cores=c, banks=m)
+                       for x in (0.4, 0.5) for n, c, m in (pools[0], pools[2])]),
     }
 
 
@@ -301,6 +383,14 @@ SHOW = (("p99_5g_ms", "5G p99 ms", ".1f"), ("p99_6g_ms", "6G p99 ms", ".1f"),
         ("quality_5g", "5G quality", ".0%"), ("quality_6g", "6G quality", ".0%"),
         ("busy", "blocks used", ".0%"), ("met_same", "meets same RAT", ".1%"),
         ("met_other", "meets other RAT", ".1%"), ("avg_cores", "used cores", ".1f"))
+
+
+SHOW_UL = (("p99_ul_5g_ms", "5G UL p99 ms", ".1f"), ("p99_ul_6g_ms", "6G UL p99 ms", ".1f"),
+           ("worst_ms_ul", "worst cell UL ms", ".1f"),
+           ("overloaded_ul", "overloaded cells UL", ".1f"),
+           ("quality_ul_5g", "5G UL quality", ".0%"), ("quality_ul_6g", "6G UL quality", ".0%"),
+           ("busy_ul", "UL blocks used", ".0%"), ("met_other_ul", "UL meets other RAT", ".1%"))
+SHOW_BEAMS = (("devices", "devices/block", ".2f"),)
 
 
 def run_many(configs, seeds):
@@ -324,12 +414,23 @@ def run_many(configs, seeds):
 
 def print_table(title, keys, rows):
     """Print results as a Markdown table. keys are the settings that vary."""
+    show = SHOW + SHOW_BEAMS * any(row["beams"] > 1 for row in rows)
+    show += SHOW_UL * bool(rows[0]["tdd"])
     print(f"\n{title}\n")
-    print("| " + " | ".join([*keys, *(name for _, name, _ in SHOW)]) + " |")
-    print("|" + " ---: |" * (len(keys) + len(SHOW)))
+    print("| " + " | ".join([*keys, *(name for _, name, _ in show)]) + " |")
+    print("|" + " ---: |" * (len(keys) + len(show)))
     for row in rows:
         print("| " + " | ".join([str(row[k]) for k in keys]
-                                + [format(row[k], f) for k, _, f in SHOW]) + " |", flush=True)
+                                + [format(row[k], f) for k, _, f in show]) + " |", flush=True)
+
+
+def save_csv(path, rows):
+    """Write all rows to one file. Runs without TDD have empty cells in the uplink columns."""
+    names = list(dict.fromkeys(name for row in rows for name in row))
+    with open(path, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=names)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def main():
@@ -358,10 +459,7 @@ def main():
         print_table(title, keys, rows)
         saved += [{"experiment": name, **row} for row in rows]
     if args.csv:
-        with open(args.csv, "w", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=list(saved[0]))
-            writer.writeheader()
-            writer.writerows(saved)
+        save_csv(args.csv, saved)
 
 
 if __name__ == "__main__":

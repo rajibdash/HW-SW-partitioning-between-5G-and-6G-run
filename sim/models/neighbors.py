@@ -59,23 +59,27 @@ class Neighbors:
             raise ValueError(f"cell_m must be at least {MIN_DISTANCE_M}")
 
     def state(self, site):
-        """(load, part with the other RAT) of one site. Here, all sites are the same."""
-        return self.load, self.other
+        """(load, part with the other RAT, devices per block) of one site.
+
+        Here, all sites are the same and send to one device per block.
+        """
+        return self.load, self.other, 1.0
 
     def _factor(self, rng, site):
         """Strength of one neighbor, relative to an active one whose beam hits.
 
         A beam hits with the chance beam width / sector width. Otherwise only its side lobes
-        arrive, which are beam_db weaker.
+        arrive, which are beam_db weaker. If a neighbor has several devices on a block, it has as
+        many beams. One of them then hits more often, and the side lobes of the others add up.
         """
         active, hit, other = (rng.random() for _ in range(3))
-        load, different = self.state(site)
+        load, different, beams = self.state(site)
         if active >= load:
             return 0.0
-        loss = 0.0 if hit < beam_width_deg(self.ports) / SECTOR_DEG else self.beam_db
-        if other >= different:
-            loss += self.same_db
-        return 10 ** (-loss / 10)
+        suppressed = self.same_db if other >= different else 0.0
+        loss = 0.0 if hit < beams * beam_width_deg(self.ports) / SECTOR_DEG else self.beam_db
+        strength = 10 ** (-(loss + suppressed) / 10)
+        return strength + (beams - 1) * 10 ** (-(self.beam_db + suppressed) / 10)
 
     def _place(self, rng):
         """Random distance from the center of a cell. Most devices are far from it."""
@@ -133,10 +137,11 @@ class LiveNeighbors(Neighbors):
     Why: with an arbitrator of its own, each neighbor moves its border between 5G and 6G. The
     interference then follows from what the cells really send, and not from a setting.
     How: multi_cell.py measures the blocks of every cell and writes the result to seen, as one
-    (load, part with the other RAT) for each site. The rest is the same as in Neighbors.
+    (load, part with the other RAT, devices per block) for each site. The rest is the same as
+    in Neighbors.
     """
 
-    seen: list = field(default_factory=lambda: [(0.0, 0.0)] * SITES)
+    seen: list = field(default_factory=lambda: [(0.0, 0.0, 1.0)] * SITES)
 
     def state(self, site):
         """What was measured for this site."""

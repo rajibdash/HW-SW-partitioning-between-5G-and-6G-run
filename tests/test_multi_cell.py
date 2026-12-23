@@ -4,6 +4,7 @@ Author: Rajib Dash
 """
 import random
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -13,11 +14,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
 
 import mrss_sim
 from models.neighbors import SITES, LiveNeighbors, Neighbors, other_rat
-from mrss_sim import CARRIER_RB, Config, arbitrate
+from models.uplink_power import Uplink
+from mrss_sim import CARRIER_RB, Config, Slot, arbitrate
 from multi_cell import (CELLS, NEXT, SMALLEST, BorderLimits, Meter, Network, experiments,
-                        new_border, overlap, simulate)
+                        new_border, overlap, save_csv, simulate)
 
 SHORT = Network(slots=1200, warmup=200, load=0.4)
+TDD = replace(SHORT, tdd="DDDSU", load=0.3, ul_load=0.2, slots=1500)
+BEAMS = replace(SHORT, beams=2, cores=30, banks=40, slots=700)
 
 
 class ModelTest(unittest.TestCase):
@@ -46,6 +50,22 @@ class ModelTest(unittest.TestCase):
                                for x in (r, 1 - r)) for r in (0, 1))
             self.assertEqual(overlap(*cells), want)
 
+    def test_fixed_signals_do_not_disturb_data(self):
+        """A neighbor without data must look idle, although it sends its fixed signals."""
+        self.assertEqual(overlap((48, 4), (8, 4), fixed=(8, 4)), ((0, 0), (0, 0)))
+        self.assertEqual(overlap((48, 4), (28, 4), fixed=(8, 4)), ((20, 0), (0, 0)))
+        meter = Meter(SHORT, (8, 4))
+        for _ in range(100):
+            meter.slot((48, 4), [(28, 4)] * SITES, True)
+        self.assertAlmostEqual(meter.live[0].seen[0][0], 0.5)
+        for _ in range(500):                               # nothing new to measure
+            meter.slot((8, 4), [(8, 4)] * SITES, True)
+        self.assertAlmostEqual(meter.live[0].seen[0][0], 0.5)
+        meter = Meter(SHORT, (8, 4))
+        for _ in range(100):
+            meter.slot((48, 44), [(8, 4)] * SITES, True)
+        self.assertEqual([live.seen[0][0] for live in meter.live], [0, 0])
+
     def test_same_rule_as_fixed_neighbors(self):
         """With full cells, the overlap must agree with other_rat() of the older model."""
         own, other = (150, 123), (80, 193)
@@ -57,7 +77,7 @@ class ModelTest(unittest.TestCase):
         """The same load gives the same interference, whether it is a setting or measured."""
         args = dict(radius_m=300, beam_db=25, ports=64, same_db=3)
         fixed = Neighbors(load=0.6, other=0.25, **args)
-        live = LiveNeighbors(load=0, seen=[(0.6, 0.25)] * SITES, **args)
+        live = LiveNeighbors(load=0, seen=[(0.6, 0.25, 1.0)] * SITES, **args)
         a, b = random.Random(3), random.Random(3)
         self.assertEqual([fixed.downlink(a, 10) for _ in range(300)],
                          [live.downlink(b, 10) for _ in range(300)])
@@ -68,7 +88,8 @@ class ModelTest(unittest.TestCase):
         self.assertIsNot(meter.live[0].seen, meter.live[1].seen)
         for _ in range(300):
             meter.slot((200, 50), [(100, 100)] * SITES, True)
-        load, other = meter.live[0].seen[2]
+        load, other, beams = meter.live[0].seen[2]
+        self.assertEqual(beams, 1)
         self.assertAlmostEqual(load, 127 / 200)
         self.assertAlmostEqual(other, 27 / 127)
         for _ in range(300):
@@ -90,6 +111,40 @@ class ModelTest(unittest.TestCase):
             if min(need) >= 300:                       # the border must not waste blocks
                 self.assertEqual(sum(rb), CARRIER_RB)
 
+    def test_border_of_each_direction(self):
+        """Downlink and uplink have separate borders, and an S slot keeps their relative place."""
+        cfg = Config(tdd="DDDSU")
+        limits = BorderLimits(cfg)
+        limits.set_border(182, 0)
+        limits.set_border(91, 0, True)
+        want = ((Slot(), [182, 91]), (Slot(carrier=117), [78, 39]), (Slot(uplink=True), [91, 182]))
+        for slot, split in want:
+            self.assertEqual(arbitrate((999, 999), (0, 0), limits, 0, slot), split)
+
+    def test_overlap_in_a_short_slot(self):
+        """The RATs meet earlier in an S slot, because its carrier is smaller."""
+        self.assertEqual(overlap((60, 40), (50, 60), 117), ((50, 3), (40, 0)))
+
+    def test_meter_counts_devices_per_block(self):
+        """Neighbors with two devices on each block must be seen with two beams."""
+        meter = Meter(SHORT)
+        for _ in range(200):
+            meter.slot((100, 100), [(100, 100)] * SITES, True, [(200, 200)] * SITES)
+        self.assertAlmostEqual(meter.live[1].seen[0][2], 2)
+
+    def test_more_beams_next_door_disturb_more(self):
+        """In both directions, no device gets less interference, and on average it is doubled."""
+        args = dict(load=0, radius_m=300, beam_db=25, ports=64, same_db=3)
+        one, two = (LiveNeighbors(seen=[(0.6, 0.25, n)] * SITES, **args) for n in (1.0, 2.0))
+        radio = Uplink(23, 300, 0.25)
+        for draw in (lambda cell, rng: cell.downlink(rng, 10),
+                     lambda cell, rng: cell.uplink(rng, radio)):
+            a, b = random.Random(5), random.Random(5)
+            first = [draw(one, a) for _ in range(6000)]
+            second = [draw(two, b) for _ in range(6000)]
+            self.assertTrue(all(x <= y for x, y in zip(first, second)))
+            self.assertAlmostEqual(sum(second) / sum(first), 2, delta=0.25)
+
     def test_new_border(self):
         """The carrier follows the traffic, and each RAT keeps a minimum."""
         self.assertEqual(new_border((0, 0), (0, 0), 10, 99), 99)
@@ -98,10 +153,19 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(new_border((100, 0), (0, 0), 10, 0), CARRIER_RB - SMALLEST)
         self.assertEqual(new_border((0, 100), (0, 0), 10, 0), SMALLEST)
 
+    def test_csv_with_different_columns(self):
+        """Runs with and without uplink must fit into the same file."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "out.csv"
+            save_csv(path, [{"load": 1}, {"load": 2, "busy_ul": 3}])
+            self.assertEqual(path.read_text().split(), ["load,busy_ul", "1,", "2,3"])
+
     def test_bad_settings(self):
         """Settings that make no sense must be refused."""
         for change in ({"border": "none"}, {"margin": -1}, {"update_ms": 0.0}, {"load": -0.1},
-                       {"spread": 0.4, "swing": 0.2}, {"share6": 1.2}, {"swing_ms": 0.0}):
+                       {"spread": 0.4, "swing": 0.2}, {"share6": 1.2}, {"swing_ms": 0.0},
+                       {"tdd": "DDD"}, {"tdd": "DXU"}, {"tdd": "DDDSU", "ul_load": -0.1},
+                       {"tdd": "DDDSU", "ul_power": 0.0}, {"beams": 3}):
             with self.assertRaises(ValueError):
                 simulate(replace(SHORT, **change))
 
@@ -163,6 +227,60 @@ class NetworkTest(unittest.TestCase):
         single = mrss_sim.simulate(Config(slots=6000, load5=0.2, load6=0.2,
                                           nb_load=net["met_same"]))
         self.assertAlmostEqual(net["quality_5g"], single["quality_5g"], delta=0.04)
+
+    def test_tdd_is_repeatable_and_complete(self):
+        """No data disappears in any direction, no core is late, and slots never mix."""
+        timeline = []
+        net = replace(TDD, border="common", spread=0.2, margin=10)
+        first = simulate(net, timeline)
+        self.assertEqual(first, simulate(net))
+        for name in ("5g", "6g", "ul_5g", "ul_6g"):
+            self.assertEqual(first[f"balance_{name}"], 0)
+            self.assertGreater(first[f"offered_{name}_gbps"], 0)
+        self.assertEqual(first["late"], 0)
+        self.assertEqual([t["uplink"] for t in timeline[:5]], [False] * 4 + [True])
+        for now in timeline:
+            self.assertTrue(all(sum(used) <= now["carrier"] for used in now["blocks"]))
+
+    def test_border_in_both_directions(self):
+        """With a fixed border, 5G and 6G of different cells never meet, also not in S and U."""
+        result = simulate(replace(TDD, border="fixed", spread=0.3))
+        self.assertEqual((result["met_other"], result["met_other_ul"]), (0, 0))
+        free = simulate(replace(TDD, spread=0.3))
+        self.assertGreater(free["met_other"], 0.05)
+        self.assertGreater(free["met_other_ul"], 0.02)
+
+    def test_uplink_disturbs_uplink_only(self):
+        """More uplink next door costs uplink data per block, but hardly any in downlink."""
+        low, high = (simulate(replace(TDD, ul_load=x, cell_m=150.0)) for x in (0.05, 0.3))
+        self.assertGreater(low["quality_ul_5g"], high["quality_ul_5g"] + 0.05)
+        self.assertAlmostEqual(low["quality_5g"], high["quality_5g"], delta=0.03)
+
+    def test_tdd_agrees_with_the_single_cell_model(self):
+        """Fixed neighbors with the measured load must give a similar uplink quality."""
+        net = simulate(replace(TDD, border="fixed", slots=4000))
+        single = mrss_sim.simulate(Config(slots=8000, tdd="DDDSU", load5=0.15, load6=0.15,
+                                          ul5=0.1, ul6=0.1, ul_power=23.0,
+                                          nb_load=net["met_same_ul"]))
+        self.assertAlmostEqual(net["quality_ul_5g"], single["quality_ul_5g"], delta=0.05)
+
+    def test_beams(self):
+        """Blocks on the carrier are counted once, streams once per device. No data is lost."""
+        timeline = []
+        result = simulate(replace(BEAMS, load=0.5), timeline)
+        self.assertGreater(result["devices"], 1.1)
+        self.assertEqual((result["balance_5g"], result["balance_6g"], result["late"]), (0, 0, 0))
+        for now in timeline:
+            for used, streams in zip(now["blocks"], now["streams"]):
+                self.assertLessEqual(sum(used), CARRIER_RB)
+                self.assertTrue(all(u <= n <= 2 * u for u, n in zip(used, streams)))
+
+    def test_beams_with_tdd(self):
+        """Both options together: complete in all four flows."""
+        result = simulate(replace(BEAMS, tdd="DDDSU", border="common", spread=0.1))
+        for name in ("5g", "6g", "ul_5g", "ul_6g"):
+            self.assertEqual(result[f"balance_{name}"], 0)
+        self.assertEqual(result["late"], 0)
 
     def test_idle_network(self):
         """Without traffic, only the fixed signals are sent."""

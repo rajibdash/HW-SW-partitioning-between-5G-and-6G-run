@@ -236,6 +236,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--decisions", type=int, default=20000, help="decisions of each kind")
     parser.add_argument("--rounds", type=int, default=50, help="how often C++ repeats each one")
+    parser.add_argument("--build", action="store_true", help="only compile the program")
     args = parser.parse_args()
     if args.decisions < 1 or not 1 <= args.rounds <= 100000:
         parser.error("decisions must be at least 1, rounds 1 to 100000")
@@ -243,6 +244,9 @@ def main():
         program = build()
     except (RuntimeError, subprocess.CalledProcessError) as error:
         sys.exit(f"Build failed: {error}")
+    if args.build:
+        print(f"Build successful: {program.relative_to(ROOT)}")
+        return
     # The comparison may use several processes. The timing below runs alone, because other work
     # would slow it down.
     names = ("random settings", *RUNS)

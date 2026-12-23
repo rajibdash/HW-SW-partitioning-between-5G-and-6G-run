@@ -1,0 +1,38 @@
+# Compiles everything and runs all tests on each push to main and each pull request.
+#
+# Author: Rajib Dash
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:      # also allows a start by hand on the Actions page
+
+permissions:
+  contents: read
+
+concurrency:              # a newer push replaces a run that is still active
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.x"]      # the oldest supported version and the newest one
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile the Python files
+        run: python -m compileall -q sim tools tests
+      - name: Compile the C++ arbitrator
+        run: python tools/cpp_arbitrator.py --build
+      - name: Run all tests
+        run: python -m unittest discover -s tests -v
