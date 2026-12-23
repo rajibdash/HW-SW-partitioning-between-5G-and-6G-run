@@ -1,16 +1,14 @@
 # Hardware partitioning between 5G Vs 6G run on real deployment
 
-<!-- badges: only for GitHub, tools/build_pdf.py leaves them out -->
 [![CI: tests](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/actions/workflows/tests.yml)
 [![Python 3.11 or later](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/cpp)
 [![Simulators need no packages](https://img.shields.io/badge/simulator_packages-none-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/sim)
-[![187 tests](https://img.shields.io/badge/tests-187-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
+[![195 tests](https://img.shields.io/badge/tests-195-2ea44f)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/tree/main/tests)
 [![RATs: 5G and 6G](https://img.shields.io/badge/RAT-5G_%2B_6G-1d4ed8)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#12-hardware-partition-on-a-real-site)
 [![Read the PDF](https://img.shields.io/badge/docs-PDF-B91C1C)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf)
 [![Status: research](https://img.shields.io/badge/status-research-f59e0b)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/README.md#132-roadmap)
 [![License: MIT](https://img.shields.io/badge/license-MIT-64748b)](https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/LICENSE)
-<!-- /badges -->
 
 **Author:** Rajib Dash
 
@@ -35,7 +33,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-calculations-and-simulators) |
-| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions, [section 11.11](#1111-neighbor-cells-with-their-own-arbitrator) for several cells |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions, [section 11.11](#1111-neighbor-cells-with-their-own-arbitrator) for several cells, [section 11.12](#1112-carrier-aggregation) for Carrier Aggregation |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | See what comes next | [Section 13](#13-future-improvements) |
@@ -95,7 +93,7 @@ python3 -m unittest discover -s tests        # check that everything works
 | **Channel estimation and equalization** | Software on DSP cores | 6G methods are not final and can still change |
 | **New 6G band** | Own radio and 37 cores per sector | A common pool saves about 5 of 48 cores, but only if a core changes its program in about 2 µs |
 | **Decision in every slot** | One arbitrator for blocks, cores and memory | A decision takes at most about 2 µs in C++, and 30 µs are available |
-| **Carrier Aggregation for 6G** | Turn it on when the mid-band is full | 6G data moves to the new band, and 5G gets more mid-band blocks without extra cores |
+| **Carrier Aggregation for 6G** | Turn it on when the mid-band is full | 5G goes from overload to about 5 ms without extra cores, if the new band has room |
 | **Neighbor cells** | Each cell chooses its own split first | A common split helps only with similar traffic and good receivers |
 
 **What it means for a rollout**
@@ -116,12 +114,12 @@ python3 -m unittest discover -s tests        # check that everything works
 | :--- | :--- | :--- |
 | Split of blocks, cores and memory, with TDD, uplink, beams, neighbor cells and control regions | **Simulated**, every table can be repeated | Measured values from real hardware |
 | Arbitrator | **Designed, simulated and timed in C++** | Test on a real-time baseband |
-| Layer 1 with Carrier Aggregation | **Calculated** for average load | Latency and feedback in the simulator |
+| Carrier Aggregation of the two 6G carriers | **Calculated and simulated** in downlink | Uplink, and the final 6G rules |
 | Hardware or software for each function, sensing, edge AI | **Calculated** | Simulation inside a slot |
 | Rollout steps and vendor comparison | **Described** from public information | Trial on a real site |
 | Power and cost ([Reference A](#reference-a-specification)) | **Taken from a separate specification** | Link to the simulators, and measurements |
 
-The main question is therefore answered by a model, not proven on a real network. Some parts can still be improved here, such as Carrier Aggregation, sensing and edge AI in the simulators ([section 13.2](#132-roadmap)). Proof needs a finished 6G standard and measurements on real hardware.
+The main question is therefore answered by a model, not proven on a real network. Some parts can still be improved here, such as sensing and edge AI in the simulators ([section 13.2](#132-roadmap)). Proof needs a finished 6G standard and measurements on real hardware.
 
 **Do not mix the two kinds of numbers.** Core, memory and latency results come from the calculations and simulators here. Power and cost come from the specification in Reference A and include sales of AI capacity. Without these sales, its 6G site costs about 7.5% more over five years than a site with 5G only.
 
@@ -274,6 +272,7 @@ These answers come from the calculations and the simulator in this repository. T
 | **RQ1**, TDD | Sharing also works with TDD. On a single carrier, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Sections 11.3 and 11.5 | Real switching time |
 | **RQ1**, beams | Two devices per block bring up to 60% more data, but need about four times the cores. | Section 11.7 | Real isolation between beams |
 | **RQ1**, neighbors | Let each cell choose its own border between 5G and 6G. A common border helps only if the cells have a similar traffic mix and receivers suppress their own RAT well. With different mixes, free cells were also the safer choice in uplink and with beams. | Sections 11.8 and 11.11 | Real suppression in receivers |
+| **RQ1**, aggregation | Let 6G devices use both carriers. This frees mid-band blocks for 5G without extra cores, but only if the new band has room and most 6G devices reach it. | Sections 7.6 and 11.12 | 6G rules, uplink |
 | **RQ1**, control | Use the same control symbols for both RATs, unless there are many small packets. | Section 11.9 | Whether the 6G standard allows it |
 | **RQ1**, decision time | One arbitrator decision takes at most about 2 µs in C++, within its budget of 30 µs. | Section 11.10 | A real-time system, where nothing interrupts the decision |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
@@ -800,11 +799,11 @@ In 5G, CA is visible only from the MAC layer upwards, and each carrier keeps its
 | **MRSS arbitrator** | Gets the 6G demand of the mid-band | Gets only the 6G demand that the new band cannot take, so 5G can get more blocks |
 | **DSP cores** | Follow the traffic of each carrier | Work moves from the shared pool to the cores of the new band |
 | **HARQ feedback** | On the same carrier | If it is sent on the mid-band, one 500 µs slot reports at least four 125 µs slots |
-| **Buffer for sent data** | Until the feedback on the same carrier | Up to four new-band slots longer, about 0.5 MB more per sector |
+| **Buffer for sent data** | Until the feedback on the same carrier | Feedback on the mid-band comes later, so sent data must be kept longer. [Section 11.12](#1112-carrier-aggregation) shows the times |
 | **Uplink power** | All on one carrier | Shared by both carriers. Devices at the cell edge should keep one uplink carrier |
 | **Place of the baseband** | Carriers can be in different nodes | Both carriers should be in one node, because the scheduler decides for both |
 
-**Example:** 5G needs 70% and 6G 50% of the mid-band, which is 20% too much. Other 6G devices use 50% of the new band. At least 40% of the mid-band 6G traffic comes from devices that also reach the new band.
+**Example:** 5G needs 70% and 6G 50% of the mid-band, which is 20% too much. Other 6G devices use 50% of the new band. The calculation assumes that 60% of the mid-band 6G traffic comes from devices that also reach the new band.
 
 | CA for 6G | Mid-band blocks, 5G / 6G | New band used | DSP cores, 5G / 6G mid-band / 6G new band | User data, 5G / 6G | Not carried |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -819,7 +818,7 @@ In 5G, CA is visible only from the MAC layer upwards, and each carrier keeps its
 - **One 6G device gets a higher peak rate:** 8.2 instead of 7.3 Gbps with half of the mid-band.
 - **CA does not help** if the new band is full, or if the 6G devices are outside its reach.
 
-**Limits:** this is a calculation for average load. It counts the receive work of section 5 for all data, while the transmit chain has other steps (encoding, modulation, precoding) that are not modelled. The simulators do not include CA yet, so its effect on latency and the late feedback are not tested. [Section 13.2](#132-roadmap) lists this as a next step.
+**Limits:** this is a calculation for average load. It counts the receive work of section 5 for all data, while the transmit chain has other steps (encoding, modulation, precoding) that are not modelled. It also leaves out retransmissions and fixed signals, so in practice more data must move: 72% of the mid-band 6G data in the simulator, instead of 40% here. [Section 11.12](#1112-carrier-aggregation) shows this and the effect on latency.
 
 ## 8. MRSS arbitrator design for an Ericsson-type baseband
 
@@ -1293,6 +1292,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E15** | Separate and overlapping control regions, for different bursts and message sizes | RQ1 |
 | **E16** | Time of one arbitrator decision in C++, compared with the 30 µs budget | RQ1 |
 | **E17** | Seven cells with their own arbitrators, with free, fixed and common borders, uplink and beams | RQ1 |
+| **E18** | Carrier Aggregation of the 6G carriers, for different loads, reach, pools and feedback | RQ1, RQ3 |
 
 ### 9.7 Tools
 
@@ -1351,6 +1351,7 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E15** Control regions | Ready | `sim/mrss_sim.py --experiment control`, `control-burst`, `control-size`, `control-beams`, and `sim/multi_carrier.py --experiment control` |
 | **E16** Decision time | Ready | `tools/cpp_arbitrator.py` |
 | **E17** Neighbor cells with their own arbitrator | Ready | `sim/multi_cell.py --experiment border`, `mix`, `margin`, `change`, `receiver`, `uplink`, `beams`, `tdd-beams` |
+| **E18** Carrier Aggregation | Ready | `sim/multi_carrier.py --experiment ca`, `ca-reach`, `ca-pool`, `ca-tdd` |
 
 ### 9.10 Calibration and validation
 
@@ -1642,7 +1643,7 @@ python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
 python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6 to 11.9, about 14 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s tests               # 187 tests, about 5 minutes
+python3 -m unittest discover -s tests               # 195 tests, about 6 minutes
 ```
 
 **What happens in each slot**
@@ -1844,7 +1845,7 @@ python3 sim/multi_carrier.py                             # mid-band and new 6G b
 python3 sim/multi_carrier.py --cores 40 --piece_us 4     # change settings
 python3 sim/multi_carrier.py --split 11+37               # a separate pool per carrier
 python3 sim/multi_carrier.py --carriers mid,new,lte --sectors 3 --cores 115
-python3 sim/multi_carrier.py --experiment all            # all tables of 11.4 to 11.9 for several carriers, about 8 minutes
+python3 sim/multi_carrier.py --experiment all            # all tables for several carriers, about 10 minutes
 ```
 
 **Carriers**
@@ -2734,6 +2735,107 @@ Average of three runs, with 11 DSP cores per cell unless a table shows another n
 
 **Limits:** one carrier, without control regions and without time lost when cores move. All cells use the same TDD pattern at the same time. Uplink results are less certain than downlink results, because few weak devices decide them and only three runs were made. The data per block of a device is set when its data arrives, from the average interference at that time. Changes from slot to slot are therefore not a cause of failed blocks. All cells have the same load, and only the mix differs. The exchange between cells takes no time, which favors the common border. Whole cells are assumed to use the carrier in the same order, 5G from below and 6G from above.
 
+### 11.12 Carrier Aggregation
+
+[Section 7.6](#76-layer-1-between-5g-and-6g-with-carrier-aggregation) calculates Carrier Aggregation (CA) for average load. The simulator adds what an average hides: bursts, queues, HARQ and late feedback. `sim/multi_carrier.py` has CA for the two 6G carriers, in downlink:
+
+```bash
+python3 sim/multi_carrier.py --ca fast --split 11+37 --piece_us 2 --mid5 0.7 --mid6 0.5 --new 0.5
+python3 sim/multi_carrier.py --experiment ca             # also ca-reach, ca-pool, ca-tdd
+```
+
+**How it works**
+
+```mermaid
+flowchart LR
+    D["New 6G data on<br/>the mid-band"] --> R{"Device reaches<br/>the new band?"}
+    R -- "no" --> M["Mid-band queue"]
+    R -- "yes" --> W["Waits for either<br/>carrier"]
+    W -- "new band has room" --> N["New band:<br/>own HARQ and L1"]
+    W -- "no room for 4 slots,<br/>or the mid-band is free" --> M
+    M --> A["Arbitrator divides the<br/>mid-band with 5G"]
+```
+
+1. **Choice of the carrier.** Before the new band decides a slot, the 6G scheduler looks for free blocks and free DSP time there. It fills them with mid-band data that has no grant yet. Devices that only use the new band go first.
+2. **5G gets the free blocks.** If both RATs need more than the mid-band has, 6G data that can still move does not claim the guaranteed 6G share for up to 4 slots (2 ms). After that, it is treated like all other data.
+3. **Own L1 and HARQ per carrier.** Failed blocks are repeated on the same carrier, as in 5G.
+4. **Latency** counts from the arrival on the mid-band, whichever carrier sends the data.
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--ca` | empty | `overflow` moves only what the mid-band cannot send in its next slot. `fast` moves everything the new band has room for. Empty means no CA |
+| `--ca_reach` | 1.0 | Part of the mid-band 6G traffic from devices that also reach the new band |
+| `--ca_feedback` | new | Carrier of the HARQ feedback for moved data: `new` or `mid` |
+
+**Results**
+
+Average of three runs with 11 + 37 cores and no switching time, unless a table shows something else. Latency is the 99th percentile. "6G mid-band" are the devices whose data arrives on the mid-band, also if it is moved.
+
+*Different loads (5G mid-band / 6G mid-band / new band)*
+
+| Load | CA | 6G data moved | 5G mid-band | 6G mid-band | 6G new band |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| 40% / 40% / 50% | Off | 0% | 7.0 ms | 7.8 ms | 0.9 ms |
+| 40% / 40% / 50% | Overflow | 28% | 3.8 ms | 4.0 ms | 0.9 ms |
+| 40% / 40% / 50% | Fast | 69% | 4.0 ms | 4.0 ms | 0.9 ms |
+| 70% / 50% / 50% | Off | 0% | **Overload** | **Overload** | 0.9 ms |
+| 70% / 50% / 50% | Overflow | 72% | 4.5 ms | 4.3 ms | 0.9 ms |
+| 70% / 50% / 50% | Fast | 87% | 4.7 ms | 3.5 ms | 0.9 ms |
+| 70% / 50% / 80% | Off | 0% | **Overload** | **Overload** | 1.5 ms |
+| 70% / 50% / 80% | Overflow | 54% | **Overload** | 10.7 ms | 1.5 ms |
+| 70% / 50% / 80% | Fast | 54% | **Overload** | 11.0 ms | 1.6 ms |
+
+*Devices that reach the new band, with the load 70% / 50% / 50% and `fast`*
+
+| Part of the mid-band 6G traffic | 6G data moved | 5G mid-band | 6G mid-band |
+| ---: | ---: | ---: | ---: |
+| 20% | 20% | **Overload** | 12.8 ms |
+| 40% | 40% | **Overload** | 4.5 ms |
+| 60% | 60% | **Overload** | 4.0 ms |
+| 80% | 76% | 7.8 ms | 3.8 ms |
+| 100% | 87% | 4.7 ms | 3.5 ms |
+
+*Separate or shared pool, same load, `fast`*
+
+| Pool | Cores | 6G data moved | 5G mid-band | 6G mid-band | 6G new band |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Separate, 11 + 37 | 48 | 87% | 4.7 ms | 3.5 ms | 0.9 ms |
+| Shared | 48 | 87% | 4.7 ms | 3.5 ms | 0.9 ms |
+| Shared | 40 | 87% | 4.7 ms | 3.5 ms | 0.9 ms |
+| Shared | 36 | 87% | 4.5 ms | 3.5 ms | 0.9 ms |
+| Shared | 32 | 83% | 4.7 ms | 4.0 ms | 0.9 ms |
+| Shared | 28 | 75% | 8.0 ms | 5.7 ms | 1.0 ms |
+
+*TDD with DDDDDDDSUU on the mid-band and DDDSU on the new band, same downlink load*
+
+| CA | Feedback on | 6G data moved | 5G mid-band | 6G mid-band | 6G new band |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Off | – | 0% | **Overload** | **Overload** | 1.3 ms |
+| Overflow | New band | 76% | 8.0 ms | 5.7 ms | 1.3 ms |
+| Overflow | Mid-band | 76% | 8.2 ms | 6.1 ms | 1.4 ms |
+| Fast | New band | 86% | 8.0 ms | 5.0 ms | 1.3 ms |
+| Fast | Mid-band | 86% | 8.2 ms | 5.8 ms | 1.4 ms |
+
+Time until the result of a downlink slot of the new band is known:
+
+| TDD, mid-band / new band | Feedback on the new band, average / longest | Feedback on the mid-band, average / longest |
+| :--- | ---: | ---: |
+| None | 0.25 / 0.25 ms | 0.8 / 1.0 ms |
+| DDDSU / DDDSU | 0.4 / 0.6 ms | 1.9 / 3.0 ms |
+| DDDDDDDSUU / DDDSU | 0.4 / 0.6 ms | 2.7 / 5.0 ms |
+
+**What this shows**
+
+- **CA removes the overload of 5G.** With 20% too much traffic on the mid-band, 5G goes from overload to about 5 ms, with the same 11 + 37 cores.
+- **CA also helps without overload.** At 40% + 40% load, the latency of both RATs falls from 7 to 8 ms to about 4 ms.
+- **More data must move than the calculation says.** On average, 40% of the 6G data would be enough. Retransmissions and fixed signals also need blocks, so the simulator moves 72%, and 60% of the devices in reach of the new band are not enough.
+- **`fast` is the better rule here.** It moves more data and gives 6G the same or lower latency, without slowing down devices that only use the new band.
+- **The new band must have room.** At 80% load there, CA helps 6G and makes the queue of 5G shorter, but 5G stays overloaded.
+- **Late feedback costs little latency.** On the mid-band, it adds up to 0.8 ms to the 99th percentile of 6G. The base station must keep sent data for up to 5.0 instead of 0.6 ms.
+- **The pool can still be shared.** With CA, 32 to 40 shared cores give almost the same latency as 11 + 37. This is without switching time, so [section 11.4](#114-several-carriers-with-different-slot-lengths) shows what a real pool needs on top.
+
+**Limits:** CA works in downlink only, because in uplink a device would have to divide its power. A moved burst gets a new random signal quality on the new band, and one burst can be treated as several devices there. Without beams, neighbors or control regions, a transport block can mix data of several devices, and it then waits for the late feedback as a whole. With beams, 6G data does not give way to 5G (point 2), so 5G gains less. Time to turn on the second carrier and extra control messages are not included. The 6G rules are assumed to be like 5G.
+
 ## 12. Assumptions and open points
 
 | Topic | What to know |
@@ -2748,7 +2850,7 @@ Average of three runs, with 11 DSP cores per cell unless a table shows another n
 | **Security** | Isolation between RATs, vendors and AI tenants is described in section A6 but not modelled. |
 | **Timing budget** | Design targets from the specification, not measurements. Only the arbitration step has been measured, on a laptop ([section 11.10](#1110-arbitrator-in-c)). |
 | **Power and cost** | Model outputs that depend on the assumptions in section A4. |
-| **Carrier Aggregation** | Calculated for average load in [section 7.6](#76-layer-1-between-5g-and-6g-with-carrier-aggregation). Not part of the simulators, and the 6G rules are assumed to be like 5G. |
+| **Carrier Aggregation** | Included with `--ca` for the two 6G carriers in downlink ([section 11.12](#1112-carrier-aggregation)). The 6G rules are assumed to be like 5G. |
 | **Not covered** | Mobility, core network performance and O-RAN interfaces. |
 
 ## 13. Future improvements
@@ -2774,12 +2876,11 @@ These steps are planned and not part of the repository yet. They are listed in t
 | :--- | :--- | :--- |
 | **1. Arbitrator on a real-time system** | Removes the interruptions seen in section 11.10 | Ten million decisions in a row stay below 30 µs |
 | **2. Neighbor cells with different loads** | In section 11.11, all cells have the same load and exchange data without delay | Busy cells next to quiet ones are compared, with a delay for the common border |
-| **3. Carrier Aggregation in the simulator** | One 6G queue for both carriers, with late feedback. Section 7.6 is only a calculation | Latency and cores are compared with CA on and off |
-| **4. Agent for slow control** | Adapts the sharing policy to the traffic, see section 13.3 | It beats the best fixed policy on traffic it was not trained on |
-| **5. Bus and memory timing** | Finds delays inside a slot that average load hides | Section 9.2 is simulated for single slots |
-| **6. Sensing and edge AI in the simulator** | Answers RQ5 with simulation instead of calculation | AI load is added without late radio slots |
-| **7. Neural receivers** | Tests the largest unknown in the 6G cost | Their cost per block is measured on an accelerator |
-| **8. Calibration on a test system** | Turns requirements into predictions | Section 9.10 is completed with measured values |
+| **3. Agent for slow control** | Adapts the sharing policy to the traffic, see section 13.3 | It beats the best fixed policy on traffic it was not trained on |
+| **4. Bus and memory timing** | Finds delays inside a slot that average load hides | Section 9.2 is simulated for single slots |
+| **5. Sensing and edge AI in the simulator** | Answers RQ5 with simulation instead of calculation | AI load is added without late radio slots |
+| **6. Neural receivers** | Tests the largest unknown in the 6G cost | Their cost per block is measured on an accelerator |
+| **7. Calibration on a test system** | Turns requirements into predictions | Section 9.10 is completed with measured values |
 
 ### 13.3 Where agents and learning fit
 

@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
 
 import mrss_sim
-from multi_carrier import CARRIERS, Frame, Job, Planner, Pool, Site, groups_of, simulate
+from multi_carrier import CARRIERS, Cell, Frame, Job, Planner, Pool, Site, groups_of, simulate
 
 # Short run without channel errors, so that results are easy to predict
 QUICK = Site(time_ms=300, warmup_ms=50, bler=0.0)
@@ -319,6 +319,72 @@ class TddTest(unittest.TestCase):
         """Downlink that costs half the work uses fewer core hours."""
         normal, cheap = (simulate(replace(TDD, dl_cost=cost)) for cost in (1.0, 0.5))
         self.assertLess(cheap["core_use"], 0.75 * normal["core_use"])
+
+
+class AggregationTest(unittest.TestCase):
+    """Carrier Aggregation of the two 6G carriers."""
+
+    BUSY = replace(QUICK, split="11+37", piece_us=2.0, mid5=0.7, mid6=0.5, new=0.5, bler=0.1)
+
+    def test_one_burst(self):
+        """A single 6G burst is done after 0.25 + 0.25 ms on the new band, instead of 2 ms."""
+        for ca, latency, moved in (("", 2.0, 0.0), ("fast", 0.5, 1.0), ("overflow", 2.0, 0.0)):
+            with self.subTest(ca=ca):
+                r = simulate(replace(QUICK, ca=ca), {("mid", 200): (0, 100)})
+                self.assertAlmostEqual(r["mean_mid_6g_ms"], latency)
+                self.assertEqual((r["moved_6g"], r["balance_mid_6g"], r["balance_new_6g"]),
+                                 (moved, 0, 0))
+                self.assertAlmostEqual(r["goodput_mid_6g_gbps"], r["offered_mid_6g_gbps"])
+                self.assertEqual(r["goodput_new_6g_gbps"], 0)
+
+    def test_reach_zero_is_off(self):
+        """Without devices that reach the new band, CA changes nothing."""
+        off, none = simulate(self.BUSY), simulate(replace(self.BUSY, ca="fast", ca_reach=0.0))
+        settings = ("ca", "ca_reach", "core_use")
+        self.assertEqual({k: v for k, v in off.items() if k not in settings},
+                         {k: v for k, v in none.items() if k not in settings})
+        self.assertAlmostEqual(off["core_use"], none["core_use"])
+
+    def test_helps_5g(self):
+        """With too much traffic on the mid-band, CA carries more 5G and does not lose 6G."""
+        off = simulate(self.BUSY)
+        for rule in ("overflow", "fast"):
+            on = simulate(replace(self.BUSY, ca=rule))
+            self.assertGreater(on["goodput_mid_5g_gbps"], 1.2 * off["goodput_mid_5g_gbps"])
+            self.assertGreaterEqual(on["goodput_mid_6g_gbps"], off["goodput_mid_6g_gbps"])
+            self.assertLess(on["p99_mid_5g_ms"], off["p99_mid_5g_ms"] / 5)
+
+    def test_overflow_moves_less(self):
+        """If the mid-band has room, overflow leaves more data there than fast."""
+        site = replace(self.BUSY, mid5=0.3, mid6=0.3)
+        some, most = (simulate(replace(site, ca=c))["moved_6g"] for c in ("overflow", "fast"))
+        self.assertLess(some, most)
+
+    def test_feedback_time(self):
+        """Feedback on the mid-band waits for its next slot, or its next uplink slot."""
+        for pattern, known in (("", {0: 8, 3: 8, 4: 12}),
+                               ("DDDSU", {0: 20, 15: 20, 16: 40})):
+            site = replace(QUICK, tdd_mid=pattern)
+            names = ["mid", "new"]
+            groups = groups_of(site, names)
+            plan, pool = Planner(site, names, groups), Pool(groups, 8.0, 0.0)
+            mid, new = (Cell(site, n, 0, plan, pool) for n in names)
+            mid.partner, new.partner = new, mid
+            self.assertEqual({k: new._mid_feedback(k) for k in known}, known)
+
+    def test_late_feedback_costs_time(self):
+        """Later feedback delays retransmissions, but no data is lost."""
+        site = replace(self.BUSY, tdd_mid="DDDSU", tdd_new="DDDSU", ca="fast", mid5=0.4, mid6=0.4)
+        soon, late = (simulate(replace(site, ca_feedback=c)) for c in ("new", "mid"))
+        self.assertGreater(late["mean_mid_6g_ms"], soon["mean_mid_6g_ms"])
+        self.assertEqual(late["balance_mid_6g"], 0)
+
+    def test_bad_settings(self):
+        """Unknown rules and missing carriers are refused."""
+        for bad in ({"ca": "yes"}, {"ca_feedback": "lte"}, {"ca_reach": 1.5},
+                    {"ca": "fast", "carriers": "mid"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                simulate(replace(QUICK, **bad))
 
 
 if __name__ == "__main__":

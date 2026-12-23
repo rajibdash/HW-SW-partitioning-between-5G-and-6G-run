@@ -5,13 +5,14 @@ mrss_sim.py follows one carrier and counts whole cores per slot. This module add
 question of time: a 125 us slot and a 500 us slot need the same cores at different moments.
 It follows every piece of DSP work in microseconds and reuses the arbitrator, the queues,
 HARQ and the TDD rules from mrss_sim.py. Each carrier can have its own TDD pattern.
-Needs only standard Python (3.11 or later). See README.md, sections 11.4 to 11.9.
+Needs only standard Python (3.11 or later). See README.md, sections 11.4 to 11.9 and 11.12.
 
   python3 sim/multi_carrier.py                               # mid-band and new 6G band
   python3 sim/multi_carrier.py --cores 40 --piece_us 16      # change settings
   python3 sim/multi_carrier.py --carriers mid,new,lte --sectors 3 --cores 130
   python3 sim/multi_carrier.py --split 11+37                 # a separate pool per carrier
   python3 sim/multi_carrier.py --tdd_mid DDDSU --tdd_new DDDSU   # downlink and uplink
+  python3 sim/multi_carrier.py --ca fast --mid5 0.7 --mid6 0.5 --new 0.5   # carrier aggregation
   python3 sim/multi_carrier.py --experiment all              # all experiments
 
 Author: Rajib Dash
@@ -39,6 +40,7 @@ from models.uplink_power import Uplink
 
 TICK_US = 125                                  # shortest slot, all others are multiples of it
 WINDOW_SHARE = 32 / 125                        # part of a slot in which its DSP work must be done
+CA_WAIT = 4                                    # mid-band slots that 6G data waits for the new band
 WORK_US = CORES_PER_RB * WINDOW_US             # core time of one NR block: 4.45 us
 
 
@@ -114,6 +116,9 @@ class Site:
     ctrl6: int = 0             # control symbols of 6G. 0: not modelled. Not for LTE
     ctrl_overlap: float = 0.0  # part of the shorter region that both RATs use, 0 to 1
     ctrl_cce: float = 4.0      # mean size of a control message, in elements (CCE)
+    ca: str = ""               # Carrier Aggregation of 6G: overflow or fast, empty for none
+    ca_reach: float = 1.0      # part of the mid-band 6G traffic that can use the new band too
+    ca_feedback: str = "new"   # carrier of the HARQ feedback for moved data: new or mid
     dir_switch: int = 0        # 1: a core also loses switch_us between downlink and uplink
     burst: float = 40          # mean size of one arrival, in resource blocks
     bler: float = 0.1          # error rate of the first transmission
@@ -169,6 +174,16 @@ class Frame:
         if self.before(slot):
             return slot * c.slot_us - c.window_us, slot * c.slot_us
         return (slot + 1) * c.slot_us, (slot + 1) * c.slot_us + c.window_us
+
+
+class Linked(int):
+    """Arrival slot of data whose device can use both 6G carriers.
+
+    It works like any other slot number. The type is the mark that stays with the data in the
+    queues and HARQ blocks, so that moved data still counts for its mid-band device at the end.
+    """
+
+    __slots__ = ()
 
 
 class Job:
@@ -452,6 +467,9 @@ class Cell:
         self.in_air = {}                       # slot of the feedback -> (flow, block, job, sent in)
         self.done = {}                         # slot after the work -> (flow, job)
         self.ready = {}                        # downlink slot -> jobs that prepare it
+        self.partner = None                    # the other 6G carrier of this sector, with CA
+        self.reach = random.Random(f"{site.seed}-{tag}reach")
+        self.moved = [0, 0]                    # 6G data moved to the new band: all, counted
         self.counted = [0, 0]                  # counted slots per direction
         self.grants = {}
         decided = {i + lead for i in range(2 * len(plan)) for lead in plan[i % len(plan)]}
@@ -471,12 +489,15 @@ class Cell:
                 flow.lost += block.data
             else:
                 flow.delivered += block.data
-                flow.stat["delivered"] += block.data * counted
-                if counted:
-                    for arrived, n in block.parts:
-                        # The data is decoded here, even if the feedback comes later
-                        delay = sent_in + FEEDBACK_DELAY - arrived
-                        flow.latency[delay] = flow.latency.get(delay, 0) + n
+                for arrived, n in block.parts if counted else ():
+                    # The data is decoded here, even if the feedback comes later
+                    delay, owner = sent_in + FEEDBACK_DELAY - arrived, flow
+                    if self.takes_over and isinstance(arrived, Linked):
+                        # Moved data counts for its mid-band device, in mid-band slots
+                        owner = self.partner.flows[1]
+                        delay *= self.radio.slot_us / self.partner.radio.slot_us
+                    owner.stat["delivered"] += n
+                    owner.latency[delay] = owner.latency.get(delay, 0) + n
         for f, job in self.done.pop(slot, ()):
             self.flows[f].stat["late"] += job.missed() * counted
         if slot and self.frame.kind(slot - 1).uplink:
@@ -491,6 +512,97 @@ class Cell:
                     flow.arrive(slot, self.traffic[f], self.site.burst, counted)
             elif sum(arrivals.get((self.name, slot), ())[f:f + 1]):
                 flow.add(slot, arrivals[self.name, slot][f], counted)
+        if self.partner and not self.takes_over:           # which new data can be moved?
+            for burst in reversed(self.flows[1].queue):
+                if burst[0] != slot:
+                    break
+                if self.reach.random() < self.site.ca_reach:
+                    burst[0] = Linked(slot)
+
+    @property
+    def takes_over(self):
+        """True for the new band if it takes data from the mid-band."""
+        return self.partner is not None and self.name == "new"
+
+    def move(self, slot, counted):
+        """Carrier Aggregation: take waiting 6G downlink data from the mid-band.
+
+        Why: the scheduler of a 6G device can choose the carrier for each part of its data. Once
+        a part is sent, its retransmissions stay on the same carrier, as in 5G.
+        How: this runs before the new band decides a slot. The room is what the slot and the
+        DSP plan allow, without the data that waits here already. So devices that only have the
+        new band go first. Data comes from the end of the mid-band queue, because the front is
+        already granted there. With "fast", all data that is not granted may move. With
+        "overflow", only what the mid-band cannot send in one more slot.
+        """
+        home, here, plan = self.partner, self.flows[1], self.frame.plan
+        room = -max(0, here.backlog() - self._granted(1))
+        for ahead in plan[slot % len(plan)]:
+            kind = self.frame.kind(slot + ahead)
+            if not kind.uplink:
+                per_block = WORK_US * self.radio.cost * kind.core / self.site.piece_us
+                budget = self.planner.budget(self.name, self.sector, slot + ahead)
+                room += min(kind.carrier - sum(self.radio.fixed), int(budget / per_block))
+        source = home.flows[1]
+        waiting = source.backlog() - home._granted(1)
+        room = min(room, waiting, source.queued)
+        if self.site.ca == "overflow":
+            others = max(0, home.flows[0].backlog() - home._granted(0))
+            room = min(room, waiting + others - home.radio.rb + sum(home.radio.fixed))
+        scale = home.radio.slot_us // self.radio.slot_us
+        kept = []
+        while room > 0 and source.queue:
+            burst = source.queue.pop()
+            if isinstance(burst[0], Linked):
+                n = min(room, burst[1])
+                burst[1] -= n
+                room -= n
+                source.queued -= n
+                home.moved[0] += n
+                home.moved[1] += n * counted
+                here.add(slot, n, False)
+                here.queue[-1][0] = Linked(burst[0] * scale)
+            if burst[1]:
+                kept.append(burst)
+        source.queue.extend(reversed(kept))
+
+    def _yield(self, slot, need, prio, kind):
+        """6G blocks that the mid-band does not ask for, because the data can still move.
+
+        Why: the arbitrator would otherwise keep the guaranteed 6G share for data that the new
+        band can take, while 5G has to wait.
+        How: only if both RATs need more than the slot has. New 6G data that can use both
+        carriers then gives way to 5G for CA_WAIT slots. If the new band has not taken it by
+        then, it asks for its share like all other data.
+        """
+        lack = sum(need) - (kind.carrier - sum(self.radio.fixed))
+        if lack <= 0:
+            return 0
+        young = 0
+        for burst in reversed(self.flows[1].queue):
+            if burst[0] <= slot - CA_WAIT:
+                break
+            young += burst[1] * isinstance(burst[0], Linked)
+        # Weak devices have parts of blocks waiting, but the arbitrator splits whole blocks
+        return min(int(young), lack, need[1] - prio[1])
+
+    def _granted(self, r):
+        """Downlink data blocks of a RAT in all slots that are decided but not sent yet."""
+        return sum(g[r] - self.radio.fixed[r] for t, g in self.grants.items()
+                   if not self.frame.kind(t).uplink)
+
+    def _mid_feedback(self, slot):
+        """Slot in which the result of a downlink slot is known if it is sent on the mid-band.
+
+        The device sends it in the first mid-band slot that starts after the data was received,
+        and with TDD this must be an uplink slot. One such slot then reports many short slots.
+        """
+        home = self.partner.frame
+        length = home.radio.slot_us // self.radio.slot_us
+        report = -(-(slot + 1) // length)                  # rounded up
+        while home.tdd and not home.kind(report).uplink:
+            report += 1
+        return (report + 1) * length
 
     def send(self, slot, counted):
         """Step 3: send the slot with the split that was decided earlier.
@@ -506,6 +618,7 @@ class Cell:
         while before and not self.frame.kind(known_at - 1).uplink:
             known_at += 1                      # the device reports in the next uplink slot
         self.counted[kind.uplink] += counted
+        late_feedback = self.takes_over and self.site.ca_feedback == "mid"
         for r in (0, 1):
             f = 2 * kind.uplink + r
             flow = self.flows[f]
@@ -525,7 +638,11 @@ class Cell:
                 block.tx += 1
                 flow.stat["first"] += block.rb * counted * (block.tx == 1)
                 flow.stat["data"] += block.data * counted * (block.tx == 1)
-                self.in_air.setdefault(known_at, []).append((f, block, job, slot))
+                known = known_at
+                if (late_feedback and f == 1
+                        and any(isinstance(arrived, Linked) for arrived, _ in block.parts)):
+                    known = max(known_at, self._mid_feedback(slot))
+                self.in_air.setdefault(known, []).append((f, block, job, slot))
 
     def _allow(self, target, uplink, ahead, devices):
         """Take control messages for a slot, and remember them until it is sent."""
@@ -565,6 +682,8 @@ class Cell:
                 wanted = [flow.demand(coming[r], kind.uplink, allowed[r])
                           for r, flow in enumerate(pair)]
             need, prio = [w[0] for w in wanted], [w[1] for w in wanted]
+            if self.partner and not self.takes_over and not kind.uplink:
+                need[1] -= self._yield(slot, need, prio, kind)
             self._plan(target, arbitrate(need, prio, budget, slot % 2, kind), budget, kind)
         old = slot - 2 * self.planner.reach // self.radio.slot_us - 8
         self.planner.planned.pop((self.name, self.sector, old), None)     # not needed any more
@@ -662,12 +781,23 @@ def simulate(site, arrivals=None):
         raise ValueError("ul_power needs a tdd pattern, because only uplink is limited")
     if not 0 <= site.nb_load <= 1 or not 0 <= site.nb_share6 <= 1:
         raise ValueError("nb_load and nb_share6 must be 0 to 1")
+    if site.ca not in ("", "overflow", "fast") or site.ca_feedback not in ("new", "mid"):
+        raise ValueError("ca must be overflow, fast or empty, and ca_feedback new or mid")
+    if site.ca and not {"mid", "new"} <= set(names):
+        raise ValueError("ca needs the carriers mid and new")
+    if not 0 <= site.ca_reach <= 1:
+        raise ValueError("ca_reach must be 0 to 1")
     check_control((site.ctrl5, site.ctrl6), site.ctrl_overlap, site.ctrl_cce)
     groups = groups_of(site, names)
     planner = Planner(site, names, groups)
     pool = Pool(groups, site.piece_us, site.switch_us)
     cells = [Cell(site, name, sector, planner, pool)
              for name in names for sector in range(site.sectors)]
+    if site.ca:
+        for sector in range(site.sectors):
+            mid, new = (next(c for c in cells if (c.name, c.sector) == (n, sector))
+                        for n in ("mid", "new"))
+            mid.partner, new.partner = new, mid
     ticks, start_us = int(site.time_ms * 1000 / TICK_US), site.warmup_ms * 1000
     before = None                              # pool counters at the end of the warm-up
 
@@ -679,13 +809,18 @@ def simulate(site, arrivals=None):
             before = pool.busy_us, pool.switches
         # The first sector gets the best choice of free capacity, so the order changes
         turn = tick % len(cells)
-        for cell in cells[turn:] + cells[:turn]:
-            if now % cell.radio.slot_us:
-                continue
+        due = [c for c in cells[turn:] + cells[:turn] if not now % c.radio.slot_us]
+        for cell in due:
             slot = now // cell.radio.slot_us
             cell.feedback(slot, counted)
             cell.arrive(slot, counted, arrivals)
             cell.send(slot, counted)
+        if site.ca:                            # data moves before the mid-band grants it
+            due.sort(key=lambda c: not c.takes_over)
+        for cell in due:
+            slot = now // cell.radio.slot_us
+            if cell.takes_over:
+                cell.move(slot, counted)
             cell.decide(slot)
     pool.run(ticks * TICK_US)
     return summary(site, cells, pool, groups, before, ticks * TICK_US - start_us)
@@ -733,8 +868,11 @@ def summary(site, cells, pool, groups, before, time_us):
                                    / max(1, sum(x.stat["blocks"] for x in flows))
                                    if site.beams > 1 and name != "lte" else 1.0),
                 f"balance_{key}": sum(x.offered - x.delivered - x.lost - x.backlog()
-                                      for x in flows) - in_flight,
+                                      for x in flows) - in_flight
+                                  - (sum(c.moved[0] for c in mine) if key == "mid_6g" else 0),
             })
+    offered = sum(c.flows[1].stat["offered"] for c in cells if c.name == "mid")
+    result["moved_6g"] = sum(c.moved[1] for c in cells) / max(1, offered)
     cores = sum(count for count, _ in groups)
     result["total_cores"] = cores
     result["core_use"] = (pool.busy_us - before[0]) / (cores * time_us)
@@ -746,7 +884,10 @@ def summary(site, cells, pool, groups, before, time_us):
 # --- Experiments ---------------------------------------------------------------
 
 def experiments(base):
-    """Experiments of README sections 11.4 to 11.9: {name: (title, columns that vary, runs)}."""
+    """Experiments of README sections 11.4 to 11.9 and 11.12.
+
+    Returns {name: (title, columns that vary, runs)}.
+    """
     def pools(sizes, split, site, headroom=0.0):
         """The same site with separate pools first, then with shared pools of several sizes.
 
@@ -757,6 +898,10 @@ def experiments(base):
 
     # Common patterns for 30 kHz and 120 kHz
     tdd = replace(base, tdd_mid="DDDDDDDSUU", tdd_new="DDDSU", piece_us=2.0)
+    # Mid-band with 20% too much traffic, and a new band that is half empty
+    busy = replace(base, split="11+37", piece_us=2.0, mid5=0.7, mid6=0.5, new=0.5)
+    busy_tdd = replace(busy, tdd_mid=tdd.tdd_mid, tdd_new=tdd.tdd_new, mid5_ul=0.3, mid6_ul=0.3,
+                       new_ul=0.4)
     full = replace(base, carriers="mid,new,lte", sectors=3, time_ms=base.time_ms / 2)
     return {
         "pool": ("Separate or shared pool for mid-band and the new band, one sector",
@@ -820,6 +965,21 @@ def experiments(base):
                              ctrl_overlap=o)
                      for a, b, o in ((0, 0, 0.0), (2, 0, 0.0), (2, 2, 0.0), (2, 2, 1.0),
                                      (2, 1, 1.0))]),
+        "ca": ("Carrier Aggregation of 6G for different loads, 11 + 37 cores",
+               ("mid5", "mid6", "new", "ca"),
+               [replace(busy, mid5=a, mid6=b, new=n, ca=rule)
+                for a, b, n in ((0.4, 0.4, 0.5), (0.7, 0.5, 0.5), (0.7, 0.5, 0.8))
+                for rule in ("", "overflow", "fast")]),
+        "ca-reach": ("Part of the mid-band 6G traffic that can use the new band",
+                     ("ca", "ca_reach"),
+                     [replace(busy, ca="fast", ca_reach=x) for x in (0.2, 0.4, 0.6, 0.8, 1.0)]),
+        "ca-pool": ("Carrier Aggregation with a separate or shared pool", ("split", "total_cores"),
+                    pools((48, 40, 36, 32, 28), "11+37", replace(busy, ca="fast", split=""))),
+        "ca-tdd": ("Carrier Aggregation with TDD, and feedback on the new band or mid-band",
+                   ("ca", "ca_feedback"),
+                   [replace(busy_tdd, ca=rule, ca_feedback=f) for rule, f in (
+                       ("", "new"), ("overflow", "new"), ("overflow", "mid"), ("fast", "new"),
+                       ("fast", "mid"))]),
         "tdd-site": ("Three sectors with TDD, and LTE without", ("split", "total_cores"),
                      pools((142, 125, 119, 110), "29+111+2",
                            replace(full, tdd_mid=tdd.tdd_mid, tdd_new=tdd.tdd_new, piece_us=2.0),
@@ -860,6 +1020,8 @@ def print_table(title, keys, rows):
                 show.append((f"devices_{key}", key.replace("_", " ") + " devices/block", ".2f"))
             if any(row["ul_power" if "_ul_" in key else "nb_load"] for row in rows):
                 show.append((f"quality_{key}", key.replace("_", " ") + " quality", ".0%"))
+    if any(row["ca"] for row in rows):
+        show.append(("moved_6g", "6G moved", ".0%"))
     for row in rows:
         row["late"] = max(v for k, v in row.items() if k.startswith("late_"))
     show += [("late", "late slots", ".2%"), ("core_use", "core use", ".1%"),
@@ -868,7 +1030,8 @@ def print_table(title, keys, rows):
     print("| " + " | ".join([*keys, *(label for _, label, _ in show), "overload"]) + " |")
     print("|" + " ---: |" * (len(keys) + len(show) + 1))
     for row in rows:
-        cells = [str(row[k]) or "shared" for k in keys] + [format(row[k], f) for k, _, f in show]
+        cells = [str(row[k]) or ("off" if k == "ca" else "shared") for k in keys]
+        cells += [format(row[k], f) for k, _, f in show]
         print("| " + " | ".join([*cells, "yes" if row["overload"] else "no"]) + " |")
 
 

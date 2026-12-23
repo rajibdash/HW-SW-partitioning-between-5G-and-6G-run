@@ -55,6 +55,16 @@ def carrier_options():
             yield o
 
 
+def aggregation_options():
+    """Combinations for multi_carrier.py with Carrier Aggregation of the two 6G carriers."""
+    for o in combine(ca=("overflow", "fast"), ca_feedback=("new", "mid"), ca_reach=(0.5,),
+                     tdd=({}, {"tdd_mid": "DDDDDDDSUU", "tdd_new": "DDDSU"}), ul_power=(0.0, 23.0),
+                     beams=(1, 2), nb_load=(0.0, 0.5), control=CONTROL,
+                     pool=({}, {"pinned": 4}, {"split": "20+40"})):
+        if "tdd_mid" in o or not o["ul_power"]:
+            yield o
+
+
 def network_options():
     """Combinations for multi_cell.py."""
     yield from combine(border=("free", "fixed", "common"), margin=(0, 27), tdd=("", "DDDSU"),
@@ -127,6 +137,10 @@ class CombinationTest(unittest.TestCase):
     def test_several_carriers(self):
         """Carriers, TDD, uplink power, beams, neighbors, control regions and pool rules."""
         self.check(run_carriers, carrier_options(), 432)
+
+    def test_carrier_aggregation(self):
+        """CA rule, feedback, TDD, uplink power, beams, neighbors, control regions and pools."""
+        self.check(run_carriers, aggregation_options(), 432)
 
     def test_several_cells(self):
         """Border rule, margin, TDD, beams and traffic mix."""
