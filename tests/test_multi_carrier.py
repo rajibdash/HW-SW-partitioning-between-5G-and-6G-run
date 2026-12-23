@@ -1,14 +1,19 @@
 """Tests for the multi-carrier simulator.
 
-Run with:  python3 -m unittest discover -s sim
+Run with:  python3 -m unittest discover -s tests
 
 Three kinds of checks: results that can be calculated by hand, comparison with the
 single-carrier simulator, and rules that must always hold (no lost blocks, no late work).
 
 Author: Rajib Dash
 """
+import sys
 import unittest
 from dataclasses import replace
+from pathlib import Path
+
+# The simulators are in another folder, so Python needs to know where to find them
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
 
 import mrss_sim
 from multi_carrier import CARRIERS, Frame, Job, Planner, Pool, Site, groups_of, simulate

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the PDF version of README.md.
 
-Needs Google Chrome (or Chromium or Edge), an internet connection for the Mermaid
-diagrams, and two Python packages:
+Needs Python 3.11 or later, Google Chrome (or Chromium or Edge), an internet connection
+for the Mermaid diagrams, and two Python packages:
 
   python3 -m venv .venv
   .venv/bin/pip install --only-binary :all: markdown pymupdf
@@ -14,13 +14,18 @@ Author: Rajib Dash
 """
 import argparse
 import html
+import itertools
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit(f"This needs Python 3.11 or later, but this is Python {sys.version.split()[0]}.")
 
 try:
     import markdown
@@ -30,13 +35,15 @@ except ImportError as error:
              "Run: pip install --only-binary :all: markdown pymupdf")
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "5G_vs_6G_Hardware_Partitioning_Deployment.pdf"
+OUTPUT = ROOT / "docs" / "5G_vs_6G_Hardware_Partitioning_Deployment.pdf"
 REPO = "https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run/blob/main/"
 AUTHOR = "Rajib Dash"
 TITLE = "Hardware partitioning between 5G vs 6G run on real deployment"
 COVER = f"""<div class="cover"><h1>{TITLE}</h1>
-<p>Hardware/software co-design for baseband systems that run more than one radio access technology</p>
-<p>Site partition and rollout, MRSS arbitrator design, simulator results and reference data</p>
+<p>Hardware/software co-design for baseband systems that run more than one radio access
+technology</p>
+<p>Objectives and vision, site partition and rollout, MRSS arbitrator design, simulator results
+and roadmap</p>
 <p class="note">{AUTHOR} · December 2026<br>
 Figures are model results or design targets unless a trial is cited.</p></div>"""
 
@@ -82,7 +89,8 @@ img {{ width: 100% }}
 .cover p {{ font-size: 13pt; color: #334155; max-width: 150mm }}
 .cover .note {{ font-size: 10.5pt; margin-top: 40mm }}
 .toc {{ break-before: page }}
-.toc h1 {{ font-size: 18pt; border-bottom: 2px solid #1d4ed8; padding-bottom: 5px; margin: 0 0 8px }}
+.toc h1 {{ font-size: 18pt; border-bottom: 2px solid #1d4ed8; padding-bottom: 5px;
+          margin: 0 0 8px }}
 .toc a {{ display: flex; color: #0f172a; font-size: 9pt; line-height: 1.5 }}
 .toc .l2 {{ font-weight: 700; margin-top: 5px }}
 .toc .l3 {{ padding-left: 14px }}
@@ -137,7 +145,8 @@ def to_html(text):
     """
     # The PDF has its own cover and contents
     text = text.split("\n", 1)[1]
-    start, end = text.index("## Contents"), text.index("## 1. ")
+    start = text.index("## Contents")
+    end = text.index("\n## ", start) + 1
     text = "## About this document\n" + text[:start] + text[end:]
     # Collapsed parts are shown in full
     text = re.sub(r"</?details>\n", "", text)
@@ -156,7 +165,67 @@ def to_html(text):
     for level, anchor, title in heads:
         if level == 2 and title.startswith(SAME_PAGE):
             body = body.replace(f'<h2 id="{anchor}">', f'<h2 class="flow" id="{anchor}">')
-    return body, heads
+    return link_citations(link_sections(body)), heads
+
+
+def link_sections(body):
+    """Turn every mention of a section, case or reference into a link.
+
+    Why: the README links only some of them, and a reader of a long PDF wants to jump.
+    How: headings give the number of each section, such as 8.5, A4 or Case 3. The text between
+    the HTML tags is searched for these numbers. Links, headings and code stay as they are.
+    Lists and ranges such as "sections 7.4, 8 and 11.7" get one link for each number.
+    """
+    anchors = {}
+    for anchor, title in re.findall(r'<h[2-4][^>]* id="([^"]+)">(.*?)</h[2-4]>', body):
+        number = re.match(r"(Case \d+|Reference [A-D]|A?\d+(?:\.\d+)*)\b", title)
+        if number:
+            anchors.setdefault(number[1], anchor)
+
+    def link(text, name):
+        """The text as a link, if there is a section with this name."""
+        return f'<a href="#{anchors[name]}">{text}</a>' if name in anchors else text
+
+    def mention(match):
+        """Link one mention. A single number is linked together with its word."""
+        word, numbers = match[1], match[2]
+        prefix = "Case " if word.lower().startswith("case") else ""
+        if re.fullmatch(r"[A\d.]+", numbers):
+            return link(match[0], prefix + numbers)
+        return f"{word} " + re.sub(r"A?\d+(?:\.\d+)*", lambda n: link(n[0], prefix + n[0]),
+                                   numbers)
+
+    number = r"A?\d+(?:\.\d+)*"
+    several = re.compile(rf"\b([Ss]ections?|[Cc]ases?) ({number}(?:(?:, | and | to ){number})*)")
+    result, closed = [], 0                                 # closed: inside a tag to be skipped
+    for part in re.split(r"(<[^>]+>)", body):
+        tag = re.match(r"<(/?)(a|h[1-6]|pre|code|div)\b", part)
+        if tag:
+            closed += -1 if tag[1] else 1
+        elif not closed and not part.startswith("<"):
+            part = several.sub(mention, part)
+            part = re.sub(r"\bReference [A-D]\b", lambda m: link(m[0], m[0]), part)
+        result.append(part)
+    return "".join(result)
+
+
+def link_citations(body):
+    """Let a citation such as [11] jump to its own entry, not only to the list."""
+    text, entries = body.split('id="references">', 1)
+    count = itertools.count(1)
+    entries = re.sub(r"<li>", lambda _: f'<li id="ref-{next(count)}">', entries)
+    text = re.sub(r'<a href="#references">\[(\d+)\]', r'<a href="#ref-\1">[\1]', text)
+    return text + 'id="references">' + entries
+
+
+def add_page_numbers(body, pages):
+    """Print the page after each link in the reading guide, for readers on paper."""
+    start = body.index("<table>")
+    end = body.index("</table>", start)
+    guide = re.sub(r'<a href="#([^"]+)">[^<]*</a>',
+                   lambda m: f'{m[0]}&nbsp;<small>(p.&nbsp;{pages.get(m[1], "000")})</small>',
+                   body[start:end])
+    return body[:start] + guide + body[end:]
 
 
 def render(body, heads, pages, browser, folder):
@@ -168,7 +237,8 @@ def render(body, heads, pages, browser, folder):
     toc = "".join(f'<a class="l{level}" href="#{anchor}"><span>{html.escape(title)}</span><i></i>'
                   f'<span>{pages.get(anchor, "000")}</span></a>' for level, anchor, title in heads)
     page = (f'<!doctype html><meta charset="utf-8"><title>{TITLE}</title><style>{CSS}</style>'
-            f'{COVER}<div class="toc"><h1>Contents</h1>{toc}</div>{body}{SCRIPT}')
+            f'{COVER}<div class="toc"><h1>Contents</h1>{toc}</div>'
+            f'{add_page_numbers(body, pages)}{SCRIPT}')
     source, target = folder / "page.html", folder / "page.pdf"
     source.write_text(page, encoding="utf-8")
     target.unlink(missing_ok=True)
@@ -182,42 +252,82 @@ def render(body, heads, pages, browser, folder):
 
 
 def find_headings(doc, heads):
-    """Page number of every heading, found by its text and font size.
+    """Page number and height on the page of every heading, found by its text and font size.
 
     Why: the browser decides where pages break, so the numbers are only known afterwards.
     How: headings are searched in order, starting at the page of the one before. A long
     heading can use two lines, so it is enough that a line is the start of the title.
     """
     def lines(page, size):
-        """Text of all lines on a page that have about this font size, without spaces."""
+        """Lines on a page with about this font size, as {text without spaces: height}."""
+        found = {}
         for block in page.get_text("dict")["blocks"]:
             for line in block.get("lines", []):
                 if abs(line["spans"][0]["size"] - size) < 1.2:
-                    yield re.sub(r"\s", "", "".join(s["text"] for s in line["spans"]))
-    pages = {}
+                    text = re.sub(r"\s", "", "".join(s["text"] for s in line["spans"]))
+                    found.setdefault(text, line["bbox"][1])
+        return found
+    pages, places = {}, {}
     # Skip the cover and the contents, which end before the first section
     page = next(n for n in range(1, len(doc))
                 if re.sub(r"\s", "", heads[0][2]) in lines(doc[n], H2_SIZE))
     for level, anchor, title in heads:
         wanted, size = re.sub(r"\s", "", title), H2_SIZE if level == 2 else H3_SIZE
         for n in range(page, len(doc)):
-            if any(text and wanted.startswith(text) for text in lines(doc[n], size)):
-                pages[anchor], page = n + 1, n
+            place = next((y for text, y in lines(doc[n], size).items()
+                          if text and wanted.startswith(text)), None)
+            if place is not None:
+                pages[anchor], places[anchor], page = n + 1, place, n
                 break
         else:
             sys.exit(f"Heading not found in the PDF: {title}")
-    return pages
+    return pages, places
 
 
-def finish(doc, heads, pages):
+def direct_links(doc, places):
+    """Let all links inside the document point to a page and a position.
+
+    Why: the browser writes links to names, which some PDF viewers do not follow. It also shrinks
+    the pages a little without correcting the height of the names, so they are up to 60 points
+    too high.
+    How: the real height of each heading is known from places. A straight line through the
+    heights of all headings gives the correction for other targets, such as single references.
+    Stops if a link has no target. Returns the number of links.
+    """
+    names, count = doc.resolve_names(), 0
+
+    def height(name):
+        """Height of a name as the browser wrote it, counted from the top of the page."""
+        return doc[names[name]["page"]].rect.height - names[name]["to"][1]
+    known = {height(name): y for name, y in places.items() if name in names and height(name) > 1}
+    slope, start = statistics.linear_regression(list(known), list(known.values()))
+    for page in doc:
+        for old in page.get_links():
+            if old["kind"] == pymupdf.LINK_URI:
+                continue
+            name = old.get("nameddest") or old.get("name")
+            if name not in names or names[name]["page"] < 0:
+                sys.exit(f"Link without a target on page {page.number + 1}: {old}")
+            top = places.get(name, start + slope * height(name))
+            page.delete_link(old)
+            page.insert_link({"kind": pymupdf.LINK_GOTO, "from": old["from"],
+                              "page": names[name]["page"], "to": pymupdf.Point(0, max(0, top - 6))})
+            count += 1
+    return count
+
+
+def finish(doc, heads, pages, places):
     """Add running titles, page numbers, bookmarks and the document properties.
 
     This is done after printing, because the browser cannot show the section name on a page.
+    The running title is the section at the top of the page. Each page links to the contents.
     """
-    starts = {pages[anchor]: title for level, anchor, title in heads if level == 2}
+    starts = {pages[anchor]: title for level, anchor, title in reversed(heads)
+              if level == 2 and places[anchor] < 90}       # sections that begin a page
+    later = {pages[anchor]: title for level, anchor, title in heads if level == 2}
     style, section = dict(fontsize=7.5, color=(.4, .45, .5)), ""
     for n, page in enumerate(doc, 1):
-        section = starts.get(n, section)
+        section, following = starts.get(n, section), later.get(n)
         if n == 1:
             continue
         width, height, number = page.rect.width, page.rect.height, f"{n} / {len(doc)}"
@@ -226,7 +336,17 @@ def finish(doc, heads, pages):
                          number, **style)
         if section:
             page.insert_text((45, 30), section, **style)
-    doc.set_toc([[level - 1, title, pages[anchor]] for level, anchor, title in heads])
+        if n > 2:
+            page.insert_text((width / 2 + 40, height - 26), "Contents", fontsize=7.5,
+                             color=(.11, .31, .85))
+            page.insert_link({"kind": pymupdf.LINK_GOTO, "page": 1, "to": pymupdf.Point(0, 0),
+                              "from": pymupdf.Rect(width / 2 + 36, height - 36,
+                                                   width / 2 + 78, height - 22)})
+        section = following or section                     # for the next page
+    doc.set_toc([[level - 1, title, pages[anchor],
+                  {"kind": pymupdf.LINK_GOTO, "page": pages[anchor] - 1,
+                   "to": pymupdf.Point(0, max(0, places[anchor] - 6))}]
+                 for level, anchor, title in heads])
     doc.set_metadata({"title": TITLE, "author": AUTHOR})
 
 
@@ -243,18 +363,21 @@ def main():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
         folder = Path(name).resolve()
         for image in set(re.findall(r'<img [^>]*src="\./([^"]+)"', body)):
-            shutil.copy(ROOT / image, folder)
+            (folder / image).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / image, folder / image)
         # The first pass finds the page numbers, the second prints them in the contents
-        pages = find_headings(render(body, heads, {}, browser, folder), heads)
+        pages, _ = find_headings(render(body, heads, {}, browser, folder), heads)
         doc = render(body, heads, pages, browser, folder)
-    if find_headings(doc, heads) != pages:
+    final, places = find_headings(doc, heads)
+    if final != pages:
         sys.exit("Page numbers changed between the two passes.")
     text = "".join(page.get_text() for page in doc)
     if "sequenceDiagram" in text or "flowchart LR" in text:
         sys.exit("The diagrams were not drawn. Check the internet connection and the Mermaid code.")
-    finish(doc, heads, pages)
+    links = direct_links(doc, places)
+    finish(doc, heads, pages, places)
     doc.save(output, garbage=3, deflate=True)
-    print(f"{output}: {len(doc)} pages, {len(heads)} bookmarks")
+    print(f"{output}: {len(doc)} pages, {len(heads)} bookmarks, {links} links")
 
 
 if __name__ == "__main__":

@@ -5,8 +5,8 @@ Models one shared carrier, a two-slot arbitration delay, HARQ retransmissions,
 separate DSP and common memory (CM) costs for 5G and 6G, the time lost when a DSP core
 moves from one RAT to the other, a TDD pattern with separate downlink and uplink, and the
 limited transmit power of devices, beams that let several devices share a block, and
-interference from neighbor cells.
-Needs only standard Python (3.9 or later). See README.md, sections 11.3 and 11.6 to 11.8.
+interference from neighbor cells, and the control regions of both RATs.
+Needs only standard Python (3.11 or later). See README.md, sections 11.3 and 11.6 to 11.9.
 
 Author: Rajib Dash
 
@@ -16,6 +16,7 @@ Author: Rajib Dash
   python3 sim/mrss_sim.py --tdd DDDSU --ul_power 23    # limited power of devices
   python3 sim/mrss_sim.py --beams 2 --cores 22 --banks 24 --load5 0.7 --load6 0.7
   python3 sim/mrss_sim.py --nb_load 0.5 --load5 0.3 --load6 0.3    # neighbor cells
+  python3 sim/mrss_sim.py --ctrl5 2 --ctrl6 2 --ctrl_overlap 1     # control regions
   python3 sim/mrss_sim.py --experiment all         # all experiments
 """
 import argparse
@@ -29,10 +30,15 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, fields, replace
 from itertools import chain
 
-from beams import (SECTOR_DEG, beam_width_deg, dsp_cost, interference, memory_cost, mixed,
-                   sharing_levels)
-from neighbors import Neighbors, other_rat
-from uplink_power import STEP, UNLIMITED, Device, Uplink
+if sys.version_info < (3, 11):
+    sys.exit(f"This needs Python 3.11 or later, but this is Python {sys.version.split()[0]}.")
+
+from models.beams import (SECTOR_DEG, beam_width_deg, dsp_cost, interference, memory_cost, mixed,
+                          sharing_levels)
+from models.control import SYMBOLS, Control, used_symbols
+from models.control import check as check_control
+from models.neighbors import Neighbors, other_rat
+from models.uplink_power import STEP, UNLIMITED, Device, Uplink
 
 SLOT_MS = 0.5                  # 30 kHz subcarrier spacing
 CARRIER_RB = 273               # 100 MHz at 30 kHz
@@ -44,7 +50,7 @@ GRANT_DELAY = 2                # demand reported in slot t is served in slot t +
 WINDOW_US = SLOT_MS * 1000 * 32 / 125       # time the DSP stage has in each slot
 FEEDBACK_DELAY = 2             # result of slot t is known at the start of slot t + 2
 RATS = ("5G", "6G")
-SPECIAL_DL = 6 / 14            # downlink part of an S slot: 6 of 14 symbols
+SPECIAL_SYMBOLS = 6            # downlink symbols of an S slot, out of 14
 
 
 @dataclass(frozen=True)
@@ -97,6 +103,10 @@ class Config:
     nb_load: float = 0.0       # load of the neighbor cells, 0 to 1. 0: no interference
     nb_share6: float = 0.5     # 6G share of the carrier in the neighbor cells
     nb_same_db: float = 3.0    # suppression of interference from the same RAT
+    ctrl5: int = 0             # control symbols of 5G in each downlink slot, 0 to 3
+    ctrl6: int = 0             # control symbols of 6G. 0: this region is not modelled
+    ctrl_overlap: float = 0.0  # part of the shorter region that both RATs use, 0 to 1
+    ctrl_cce: float = 4.0      # mean size of a control message, in elements (CCE)
 
 
 @dataclass(frozen=True)
@@ -126,8 +136,11 @@ class Slot:
         return fixed + (rb - fixed) * mixed(cost, self.sharing)
 
 
-def frame(cfg):
+def frame(cfg, rb=CARRIER_RB, control=0):
     """Slot types of one TDD period, and which slots are decided at each position.
+
+    rb is the width of the carrier. control is the number of symbols that both control regions
+    take from each downlink slot. Without a pattern, all slots are downlink in this respect.
 
     Why: downlink can be decided shortly before it is sent. For uplink, the device must first
     receive the grant in a downlink slot and then needs time to prepare its data.
@@ -139,14 +152,14 @@ def frame(cfg):
     applies. Example: in DDDSU, position 1 decides 2 slots ahead (S) and 3 slots ahead (U).
     """
     if not cfg.tdd:
-        return [Slot()], [[GRANT_DELAY]]
+        return [Slot(carrier=int(rb * (SYMBOLS - control) / SYMBOLS))], [[GRANT_DELAY]]
     if set(cfg.tdd) - set("DSU") or "U" not in cfg.tdd or not set(cfg.tdd) & set("DS"):
         raise ValueError("tdd needs downlink (D or S) and uplink (U) slots, for example DDDSU")
     if cfg.ul_prep < 1:
         raise ValueError("ul_prep must be at least 1")
-    types = {"D": Slot(False, CARRIER_RB, cfg.dl_cost, cfg.dl_cm),
-             "S": Slot(False, int(CARRIER_RB * SPECIAL_DL), cfg.dl_cost, cfg.dl_cm),
-             "U": Slot(True)}
+    types = {kind: Slot(False, int(rb * (symbols - control) / SYMBOLS), cfg.dl_cost, cfg.dl_cm)
+             for kind, symbols in (("D", SYMBOLS), ("S", SPECIAL_SYMBOLS))}
+    types["U"] = Slot(True, rb)
     n = len(cfg.tdd)
     leads = []
     for i, kind in enumerate(cfg.tdd):
@@ -467,6 +480,15 @@ class DeviceFlow(Flow):
         self.uplink, self.rng = uplink, rng
         self.neighbors, self.neighbor_rng = neighbors, neighbor_rng
         self.reported = -1                                 # last slot of the buffer report
+        self.asked = 0                                     # devices in the last demand
+        self.messages = None                               # control messages for the next send
+        self.served = 0                                    # devices in the last slot
+
+    def waiting_devices(self, uplink):
+        """Devices that wait for a control message, as far as the base station knows."""
+        known = (sum(1 for burst in self.queue if burst[0] <= self.reported) if uplink
+                 else len(self.queue))
+        return len({block.device for block in self.retx}) + known
 
     def device(self, angle=None):
         """Create the device of a new burst. angle is its direction if beams are used.
@@ -495,22 +517,35 @@ class DeviceFlow(Flow):
         """The base station learns about all bursts that arrived up to this slot."""
         self.reported = slot
 
-    def demand(self, coming, uplink):
+    def demand(self, coming, uplink, messages=None):
         """Blocks needed in one more slot. See Flow.demand().
 
         Each device can use only cap blocks in a slot. Slots that are already granted are
-        therefore first filled with the devices at the front of the queue.
+        therefore first filled with the devices at the front of the queue. If messages is given,
+        only this number of devices can be served.
         """
         again, granted = self.retx_rb(), sum(coming)
         need = prio = max(0, again - granted)
+        self.asked = 0
+        if prio:
+            blocks = {}
+            for block in self.retx:
+                blocks[block.device] = blocks.get(block.device, 0) + block.rb
+            self.asked = len(blocks)
+            if messages is not None and self.asked > messages:
+                self.asked = messages
+                need = prio = min(prio, sum(list(blocks.values())[:messages]))
         granted, slots = max(0, granted - again), sum(1 for n in coming if n)
         for arrived, data, device in self.queue:
             if uplink and arrived > self.reported or need >= CARRIER_RB:
                 break                                      # unknown, or more than a slot
+            if messages is not None and self.asked >= messages:
+                break
             total = device.total_blocks(data)
             taken = min(total, device.cap * slots, granted)
             granted -= taken
             need += min(total - taken, device.cap)
+            self.asked += total > taken
         return need, prio
 
     def send(self, grant, tb_rb):
@@ -522,7 +557,9 @@ class DeviceFlow(Flow):
         out, waiting, used = [], deque(), {}
         for block in self.retx:
             before = used.get(block.device, 0)
-            if block.rb <= grant and (not before or before + block.rb <= block.device.cap):
+            if not before and self.messages is not None and len(used) >= self.messages:
+                waiting.append(block)
+            elif block.rb <= grant and (not before or before + block.rb <= block.device.cap):
                 grant -= block.rb
                 used[block.device] = before + block.rb
                 out.append(block)
@@ -534,8 +571,12 @@ class DeviceFlow(Flow):
             burst = self.queue.popleft()
             arrived, data, device = burst
             before = used.get(device, 0)
+            if not before and self.messages is not None and len(used) >= self.messages:
+                later.append(burst)                        # no control message is left
+                break
             most = min(grant, device.cap - before)
             if most > 0:
+                used[device] = before + 1                  # counts the message
                 blocks = device.blocks_for(data, most, before)
                 data = min(data, device.data(blocks, before))
                 grant -= blocks
@@ -545,6 +586,7 @@ class DeviceFlow(Flow):
             if burst[1]:
                 later.append(burst)
         self.queue.extendleft(reversed(later))
+        self.served = len(used)
         return out
 
     @staticmethod
@@ -622,7 +664,7 @@ class BeamFlow(DeviceFlow):
             bursts.append(burst[:])
         return list(self.retx), bursts
 
-    def _fill(self, retx, bursts, grant, sharing):
+    def _fill(self, retx, bursts, grant, sharing, messages=None):
         """Fill a grant with groups of devices. Served data is taken from the lists.
 
         sharing is (devices, part): groups of this size on a part of the blocks, and of half
@@ -632,10 +674,15 @@ class BeamFlow(DeviceFlow):
         A retransmission keeps its size, so it sets the width of its group. Otherwise the
         smallest need in the group does. No beam is then left empty, and the others continue
         in the next group.
+        messages is the number of devices that can get a control message, None for no limit.
         """
         groups, used = [], {}
         devices, part = sharing
         budget, total = int(grant * part + 1e-9), grant    # blocks for the larger groups
+
+        def owner(item):
+            """The device of a failed block or of a burst."""
+            return item.device if isinstance(item, Block) else item[2]
 
         def room(device):
             """Blocks that a device can still use in this slot."""
@@ -656,6 +703,10 @@ class BeamFlow(DeviceFlow):
                     limit = min(limit, members[0].rb if urgent else 0)
                 if limit < (item.rb if again else 1):
                     continue
+                if messages is not None:                   # new devices need a message
+                    new = {d for d in (*map(owner, members), owner(item)) if d not in used}
+                    if len(used) + len(new) > messages:
+                        continue
                 angle = (item.device if again else item[2]).angle
                 if all(abs(angle - (m.device if isinstance(m, Block) else m[2]).angle)
                        >= self.width_deg for m in members):
@@ -694,17 +745,17 @@ class BeamFlow(DeviceFlow):
     def after(self, coming, uplink):
         """What is left in the queue after the slots that are already granted.
 
-        coming lists (blocks, sharing) of these slots.
+        coming lists (blocks, sharing) of these slots, or (blocks, sharing, messages).
         """
         retx, bursts = self._waiting(uplink)
-        for blocks, sharing in coming:
-            self._fill(retx, bursts, blocks, sharing)
+        for blocks, sharing, *messages in coming:
+            self._fill(retx, bursts, blocks, sharing, *messages)
         return retx, bursts
 
-    def try_out(self, left, blocks, sharing):
+    def try_out(self, left, blocks, sharing, messages=None):
         """Groups for one more slot of the given size, without changing anything."""
         retx, bursts = left
-        return self._fill(list(retx), [b[:] for b in bursts], blocks, sharing)
+        return self._fill(list(retx), [b[:] for b in bursts], blocks, sharing, messages)
 
     def dsp_blocks(self, sent):
         """Blocks for the DSP cores: a shared block counts with its higher cost."""
@@ -714,7 +765,7 @@ class BeamFlow(DeviceFlow):
         """Fill the grant, with the sharing that was decided for this slot."""
         retx, bursts = self._waiting(False)
         looked = len(bursts)
-        groups = self._fill(retx, bursts, grant, self.sharing)
+        groups = self._fill(retx, bursts, grant, self.sharing, self.messages)
         out, self.dsp = [], 0.0
         for group in groups:
             self.dsp += group.width * dsp_cost(len(group.members))
@@ -729,10 +780,12 @@ class BeamFlow(DeviceFlow):
             self.queue.popleft()
         self.queue.extendleft(reversed(bursts))
         self.width = sum(group.width for group in groups)
+        self.served = len({item.device if isinstance(item, Block) else item[2]
+                           for group in groups for item, _, _ in group.members})
         return out
 
 
-def arbitrate_beams(flows, coming, limits, first, slot, levels):
+def arbitrate_beams(flows, coming, limits, first, slot, levels, messages=None):
     """Split a slot between 5G and 6G, and decide how many devices share the blocks.
 
     Why: sharing brings more data per block but costs much more DSP work and memory per block.
@@ -744,15 +797,18 @@ def arbitrate_beams(flows, coming, limits, first, slot, levels):
     level, so sharing never favors one of them.
 
     flows are the BeamFlows of the two RATs, coming their granted slots, and levels comes from
-    sharing_levels(). Returns (blocks per RAT, slot with the chosen level).
+    sharing_levels(). messages is a function that turns the numbers of waiting devices into the
+    control messages of each RAT, or None. Returns (blocks per RAT, slot with the chosen level).
     """
     fixed = limits.fixed
     left = [flow.after(granted, slot.uplink) for flow, granted in zip(flows, coming)]
     waiting = sum(sum(b.data for b in retx) + sum(b[1] for b in bursts) for retx, bursts in left)
     most, best, worse = -1, None, 0
+    allowed = (None, None) if messages is None else messages(
+        [len({b.device for b in retx}) + len(bursts) for retx, bursts in left])
     for level in levels:
-        plan = [flow.try_out(rest, slot.carrier - sum(fixed), level)
-                for flow, rest in zip(flows, left)]
+        plan = [flow.try_out(rest, slot.carrier - sum(fixed), level, allowed[r])
+                for r, (flow, rest) in enumerate(zip(flows, left))]
         need = [sum(g.width for g in groups) for groups in plan]
         prio = [sum(g.width for g in groups if g.urgent) for groups in plan]
         shared = replace(slot, sharing=level)
@@ -773,9 +829,9 @@ def arbitrate_beams(flows, coming, limits, first, slot, levels):
 
 
 def device_flows(flows, cfg, loads, uplink, tag="", freq_ghz=3.5, ports=64):
-    """Replace flows by the kind that power limits, beams and neighbor cells need.
+    """Replace flows by the kind that power limits, beams, neighbors and control regions need.
 
-    Why: all three depend on the place of each device, and both simulators need the same rules.
+    Why: all of them look at single devices, and both simulators need the same rules.
     How: flows without any of them stay as they are. Neighbors disturb uplink only if ul_power
     is set, because a device without a power limit would drown any interference.
 
@@ -799,7 +855,7 @@ def device_flows(flows, cfg, loads, uplink, tag="", freq_ghz=3.5, ports=64):
         if cfg.beams > 1:
             flow = BeamFlow(flow.load, limited, random.Random(f"{cfg.seed}-{tag}devices-{f}"),
                             cfg.beam_db, ports, neighbors, near)
-        elif limited or neighbors:
+        elif limited or neighbors or cfg.ctrl5 or cfg.ctrl6:
             place = random.Random(f"{cfg.seed}-{tag}devices-{RATS[f % 2]}")
             flow = DeviceFlow(flow.load, limited, place, neighbors, near)
         result.append(flow)
@@ -842,7 +898,11 @@ def simulate(cfg, arrivals=None, trace=None):
         raise ValueError(f"switch_us must be at least 0 and below {WINDOW_US:g}")
     if not 0 <= cfg.warmup < cfg.slots:
         raise ValueError("warmup must be shorter than the run")
-    period, plan = frame(cfg)
+    regions = (cfg.ctrl5, cfg.ctrl6)
+    check_control(regions, cfg.ctrl_overlap, cfg.ctrl_cce)
+    period, plan = frame(cfg, control=used_symbols(regions, cfg.ctrl_overlap))
+    control = Control(period, plan, CARRIER_RB, regions, cfg.ctrl_overlap,
+                      cfg.ctrl_cce) if any(regions) else None
 
     def kind(slot):
         """The Slot (direction, size, cost) of a slot number. The pattern repeats."""
@@ -856,8 +916,9 @@ def simulate(cfg, arrivals=None, trace=None):
     fixed = (cfg.fixed5, cfg.fixed6)
     if not all(limits.fit(fixed, slot) for slot in period):
         raise ValueError("fixed signals do not fit the hardware")
-    # Traffic is a share of the blocks that its direction has in an average slot
-    share = [sum(s.carrier for s in period if s.uplink == up) / len(period) / CARRIER_RB
+    # Traffic is a share of the blocks that its direction has in an average slot. Control regions
+    # do not change the traffic, only the space for it.
+    share = [sum(s.carrier for s in frame(cfg)[0] if s.uplink == up) / len(period) / CARRIER_RB
              for up in (False, True)]
     flows = [Flow(cfg.load5 * share[0]), Flow(cfg.load6 * share[0])]
     if cfg.tdd:
@@ -870,6 +931,7 @@ def simulate(cfg, arrivals=None, trace=None):
     uplink = Uplink(cfg.ul_power, cfg.cell_m, cfg.ul_quality) if cfg.ul_power else None
     flows = device_flows(flows, cfg, (cfg.load5, cfg.load6, cfg.ul5, cfg.ul6), uplink)
     shared = {}                                            # slots with their sharing
+    messages = {}                                          # slot -> control messages per RAT
     # Blocks per slot, and (cores, useful capacity, moved cores), which are assigned slot by slot
     decided = {slot + lead for slot in range(2 * len(plan)) for lead in plan[slot % len(plan)]}
     grants = {slot: list(fixed) for slot in range(max(map(max, filter(None, plan))))
@@ -914,6 +976,7 @@ def simulate(cfg, arrivals=None, trace=None):
                 flow.add(slot, arrivals[slot][f], counted)
         # 3. Send this slot, using the split decided earlier
         rb, (cores, capacity, moved) = grants.pop(slot), assigned.pop(slot)
+        messages.pop(slot - 1, None)
         banks = [limits.banks(r, rb[r], now) for r in (0, 1)]
         first_flow = 2 if now.uplink else 0
         # Downlink feedback needs an uplink slot. Uplink is decoded in the base station.
@@ -926,7 +989,11 @@ def simulate(cfg, arrivals=None, trace=None):
             f = first_flow + r
             flow = flows[f]
             flow.sharing = now.sharing
+            if control:
+                flow.messages = messages.get(slot, (0, 0))[r]
             sent = flow.send(rb[r] - fixed[r], cfg.tb_rb)
+            if control:
+                flow.stat["served"] = flow.stat.get("served", 0) + flow.served * counted
             sent_rb = sum(b.rb for b in sent)
             work = ((flow.dsp_blocks(sent) + fixed[r]) * CORES_PER_RB
                     * (cfg.cost5, cfg.cost6)[r] * now.core)
@@ -955,22 +1022,33 @@ def simulate(cfg, arrivals=None, trace=None):
         for ahead in plan[slot % len(plan)]:
             target = kind(slot + ahead)
             need, prio = [], []
+
+            def allow(devices, slot=slot, ahead=ahead, target=target):
+                """Take control messages for the slot, and remember them until it is sent."""
+                messages[slot + ahead] = control.assign(
+                    slot + ahead, target.uplink, ahead, devices,
+                    lambda up: [f.waiting_devices(up) for f in flows[2 * up:2 * up + 2]])
+                return messages[slot + ahead]
             if cfg.beams > 1:
-                coming = [[(g[r] - fixed[r], shared[t].sharing if t in shared else (1, 1.0))
+                coming = [[(g[r] - fixed[r], shared[t].sharing if t in shared else (1, 1.0),
+                            messages[t][r] if t in messages else None)
                            for t, g in sorted(grants.items())
                            if kind(t).uplink == target.uplink] for r in (0, 1)]
                 first_flow = 2 * target.uplink
                 grants[slot + ahead], shared[slot + ahead] = arbitrate_beams(
-                    flows[first_flow:first_flow + 2], coming, limits, slot % 2, target, levels)
+                    flows[first_flow:first_flow + 2], coming, limits, slot % 2, target, levels,
+                    allow if control else None)
             else:
-                for r in (0, 1):
-                    flow = flows[2 * target.uplink + r]
-                    # Blocks already granted for earlier slots of the same direction
-                    coming = [g[r] - fixed[r] for t, g in grants.items()
-                              if kind(t).uplink == target.uplink]
-                    blocks, urgent = flow.demand(coming, target.uplink)
-                    need.append(blocks)
-                    prio.append(urgent)
+                pair = flows[2 * target.uplink:2 * target.uplink + 2]
+                # Blocks already granted for earlier slots of the same direction
+                coming = [[g[r] - fixed[r] for t, g in grants.items()
+                           if kind(t).uplink == target.uplink] for r in (0, 1)]
+                wanted = [flow.demand(coming[r], target.uplink) for r, flow in enumerate(pair)]
+                if control:
+                    allowed = allow([flow.asked for flow in pair])
+                    wanted = [flow.demand(coming[r], target.uplink, allowed[r])
+                              for r, flow in enumerate(pair)]
+                need, prio = [w[0] for w in wanted], [w[1] for w in wanted]
                 grants[slot + ahead] = arbitrate(need, prio, limits, slot % 2, target)
             while next_slot in grants:
                 assigned[next_slot] = limits.commit(
@@ -1003,6 +1081,10 @@ def simulate(cfg, arrivals=None, trace=None):
             f"balance_{name}": flow.offered - flow.delivered - flow.lost - flow.backlog()
                                - in_flight,
         })
+    # Control messages that were used, as a share of what the regions can hold
+    sent = sum(flow.stat.get("served", 0) for flow in flows)
+    result["ctrl_use"] = (sent / (sum(control.size) * slots_of[0])
+                          if control and all(regions) else 0.0)
     pools = 2 if cfg.policy == "P3" else 1
     result["avg_cores"] = used_cores / n
     result["core_use"] = used_cores / n / (cfg.cores * pools)
@@ -1023,6 +1105,9 @@ def experiments(base):
     """
     # Shorter runs for beams, because they need more computing time. CM is not the limit
     wide = replace(base, slots=min(base.slots, 3000), warmup=min(base.warmup, 300), banks=60)
+    # Control symbols of 5G and 6G, and their overlap
+    regions = ((2, 2, 0.0), (2, 2, 0.5), (2, 2, 1.0))
+    tdd = replace(base, tdd="DDDSU", load5=0.25, load6=0.25, ul5=0.15, ul6=0.15)
     return {
         "share": ("6G share of the traffic, at 80% total load", ("load6", "policy"),
                   [replace(base, policy=p, cores=10 if p == "P3" else 11,
@@ -1110,6 +1195,25 @@ def experiments(base):
                              for n, b, c in ((0.0, 1, 11), (0.5, 1, 11), (0.5, 1, 42),
                                              (0.5, 2, 11), (0.5, 2, 20), (0.5, 2, 30),
                                              (0.5, 2, 42))]),
+        "control": ("Control regions with DDDSU",
+                    ("load5", "load6", "ctrl5", "ctrl6", "ctrl_overlap"),
+                    [replace(tdd, load5=x, load6=x, ctrl5=a, ctrl6=b, ctrl_overlap=o)
+                     for x in (0.25, 0.3, 0.35)
+                     for a, b, o in ((0, 0, 0.0), (2, 0, 0.0), *regions)]),
+        "control-burst": ("Size of a burst with control regions, at 50% downlink load",
+                          ("burst", "ctrl5", "ctrl6", "ctrl_overlap"),
+                          [replace(tdd, burst=n, ctrl5=a, ctrl6=b, ctrl_overlap=o)
+                           for n in (40.0, 20.0, 10.0, 5.0) for a, b, o in regions]),
+        "control-size": ("Size of a control message, at 50% downlink load",
+                         ("ctrl_cce", "ctrl5", "ctrl6", "ctrl_overlap"),
+                         [replace(tdd, ctrl_cce=n, ctrl5=a, ctrl6=b, ctrl_overlap=o)
+                          for n in (2.0, 4.0, 8.0, 16.0) for a, b, o in regions]),
+        "control-beams": ("Control regions with beams, at 100% load and 42 cores",
+                          ("beams", "ctrl_cce", "ctrl5", "ctrl6", "ctrl_overlap"),
+                          [replace(wide, load5=0.5, load6=0.5, beams=2, cores=42, ctrl_cce=n,
+                                   ctrl5=a, ctrl6=b, ctrl_overlap=o)
+                           for n, a, b, o in ((4.0, 0, 0, 0.0), (4.0, 2, 2, 0.0), (4.0, 2, 2, 1.0),
+                                              (8.0, 2, 2, 0.0), (8.0, 2, 2, 1.0))]),
     }
 
 
@@ -1164,6 +1268,8 @@ def print_table(title, keys, rows):
     show = SHOW + SHOW_UL if rows[0]["tdd"] else SHOW     # with TDD, the first ones are downlink
     if any(row["beams"] > 1 for row in rows):
         show += SHOW_BEAMS
+    if any(row["ctrl5"] and row["ctrl6"] for row in rows):
+        show += (("ctrl_use", "used control", ".0%"),)
     if any(row["nb_load"] for row in rows):
         show += SHOW_NEIGHBORS
     if any(row["ul_power"] for row in rows):

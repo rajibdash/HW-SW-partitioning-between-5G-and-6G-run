@@ -1,20 +1,25 @@
 """Tests for beams: cost, groups of devices, the arbitrator, and both simulators.
 
-Run with:  python3 -m unittest discover -s sim
+Run with:  python3 -m unittest discover -s tests
 
 Author: Rajib Dash
 """
 import random
+import sys
 import unittest
 from collections import deque
 from dataclasses import replace
+from pathlib import Path
 from unittest import mock
+
+# The simulators are in another folder, so Python needs to know where to find them
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
 
 import mrss_sim
 import multi_carrier
-from beams import beam_width_deg, dsp_cost, interference, memory_cost, mixed, sharing_levels
+from models.beams import beam_width_deg, dsp_cost, interference, memory_cost, mixed, sharing_levels
 from mrss_sim import BeamFlow, Block, Config, Limits, Slot, arbitrate_beams
-from uplink_power import UNLIMITED, Device, best_quality
+from models.uplink_power import UNLIMITED, Device, best_quality
 
 # Enough CM, so that only the DSP cores are the limit
 BASE = Config(slots=1000, warmup=100, banks=60, load5=0.6, load6=0.6, beams=2, cores=42)

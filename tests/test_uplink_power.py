@@ -1,18 +1,23 @@
 """Tests for the uplink power model, alone and in both simulators.
 
-Run with:  python3 -m unittest discover -s sim
+Run with:  python3 -m unittest discover -s tests
 
 Author: Rajib Dash
 """
 import math
 import random
+import sys
 import unittest
 from dataclasses import replace
+from pathlib import Path
+
+# The simulators are in another folder, so Python needs to know where to find them
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
 
 import mrss_sim
 import multi_carrier
 from mrss_sim import Config, DeviceFlow
-from uplink_power import STEP, Device, Uplink, path_loss_db, quality
+from models.uplink_power import STEP, Device, Uplink, path_loss_db, quality
 
 BASE = Config(slots=6000, warmup=200, tdd="DDDSU", ul5=0.15, ul6=0.15)
 SITE = multi_carrier.Site(time_ms=300, warmup_ms=50, tdd_mid="DDDDDDDSUU", tdd_new="DDDSU",

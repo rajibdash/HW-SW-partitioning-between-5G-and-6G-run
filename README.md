@@ -8,33 +8,36 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 
 | If you want to... | Read |
 | :--- | :--- |
+| Know what the study is for | [Purpose, objectives and vision](#purpose-objectives-and-vision) |
 | See how one site is divided between 5G and 6G | [Section 1.2](#12-hardware-partition-on-a-real-site) |
 | Plan a rollout | [Section 7.5](#75-from-partition-to-real-deployment) |
 | Understand the problem | Sections 1 to 3 |
 | Set up a simulation | Sections 4 to 9 |
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
-| Run a first calculation | [Section 11](#11-reference-calculation) |
-| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells |
+| Run a first calculation | [Section 11](#11-calculations-and-simulators) |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several, [section 11.6](#116-uplink-power-limits) for uplink power, [section 11.7](#117-beams) for beams, [section 11.8](#118-neighbor-cells) for neighbor cells, [section 11.9](#119-control-regions) for control regions |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
-| Look up power, cost or chip data | References A and B |
+| See what comes next | [Section 13](#13-future-improvements) |
+| Look up power, cost or chip data | [Reference A](#reference-a-specification) and [Reference B](#reference-b-accelerators) |
 | Look up an abbreviation | [Reference D](#reference-d-abbreviations) |
 
 **Status:** this repository holds documentation, two small analytic scripts, a [slot-by-slot simulator](#113-slot-by-slot-simulator) for the MRSS arbitrator and a [simulator for several carriers](#114-several-carriers-with-different-slot-lengths). The numbers are model results or design targets, except for the trial results cited in sections 1.2 and 3.2.
 
-**Quick start:** you need Python 3.9 or later and nothing else. Run these commands from the main folder of the repository. On macOS the command is usually `python3`, not `python`.
+**Quick start:** you need Python 3.11 or later and nothing else. `python3 --version` shows yours. The Python that comes with macOS is older, so install a newer one from [python.org](https://www.python.org/downloads/). Run these commands from the main folder of the repository. On macOS the command is usually `python3`, not `python`.
 
 ```bash
 git clone https://github.com/rajibdash/HW-SW-partitioning-between-5G-and-6G-run.git
 cd HW-SW-partitioning-between-5G-and-6G-run
-python3 sim/mrss_sim.py                    # one simulation run
-python3 sim/multi_carrier.py               # several carriers on one DSP pool
-python3 -m unittest discover -s sim        # check that everything works
+python3 sim/mrss_sim.py                      # one simulation run
+python3 sim/multi_carrier.py                 # several carriers on one DSP pool
+python3 -m unittest discover -s tests        # check that everything works
 ```
 
 ## Contents
 
+- [Purpose, objectives and vision](#purpose-objectives-and-vision)
 - [1. Research scope](#1-research-scope)
 - [2. Spectrum sharing between RATs](#2-spectrum-sharing-between-rats)
 - [3. HW/SW co-design concepts](#3-hwsw-co-design-concepts)
@@ -45,8 +48,9 @@ python3 -m unittest discover -s sim        # check that everything works
 - [8. MRSS arbitrator design for an Ericsson-type baseband](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband)
 - [9. Simulation plan](#9-simulation-plan)
 - [10. Illustrative cases](#10-illustrative-cases)
-- [11. Reference calculation](#11-reference-calculation)
+- [11. Calculations and simulators](#11-calculations-and-simulators)
 - [12. Assumptions and open points](#12-assumptions-and-open-points)
+- [13. Future improvements](#13-future-improvements)
 - [Reference A: specification](#reference-a-specification)
 - [Reference B: accelerators](#reference-b-accelerators)
 - [Reference C: standards timeline](#reference-c-standards-timeline)
@@ -54,6 +58,40 @@ python3 -m unittest discover -s sim        # check that everything works
 - [Documents in this repository](#documents-in-this-repository)
 - [References](#references)
 - [License](#license)
+
+## Purpose, objectives and vision
+
+**Purpose.** Operators will add 6G to sites that already run 5G. The 6G standard is not finished, so there is no field experience yet of how much hardware both systems can share. This study provides a method, open models and first numbers, so that the hardware split can be examined before equipment is chosen.
+
+**Main objective.** Find the split of functions, DSP cores, memory and accelerators between 5G and 6G that meets every slot deadline with the least hardware and energy, and show how to introduce it on a real site.
+
+| Objective | Measured by | Status | Where |
+| :--- | :--- | :--- | :--- |
+| **1. Size the shared hardware** | DSP cores and memory banks, compared with separate hardware | Answered by the simulators | Sections 7, 11.3 and 11.4 |
+| **2. Design the arbitrator** that divides blocks, cores and memory in every slot | No late slot, guaranteed share for each RAT, nothing left unused | Design and simulator ready, not tested on real hardware | Sections 8 and 11 |
+| **3. Place each function** in fixed hardware or in software | Time budget and energy per bit | Calculated, not simulated | Sections 7.1 and 10 |
+| **4. Include real radio conditions** | Capacity and cores with TDD, uplink power, beams, neighbor cells and control regions | Simulated with simplified models | Sections 11.5 to 11.9 |
+| **5. Plan the rollout** from 5G only to mostly 6G | Hardware needed at each stage | Four stages calculated | Sections 1.2 and 7.5 |
+| **6. Confirm the numbers** with measurements | Difference between model and test system | Open | Sections 9.10 and 13 |
+
+**Vision.** One radio site runs 5G and 6G on common hardware. Capacity moves between them in every slot as users move to 6G, and the shared carrier needs no new hardware on the way. Spare capacity serves sensing and edge AI, and the rules for sharing improve by software update.
+
+**Who can use it**
+
+- **Operators:** see what a site needs at each stage of the 6G rollout.
+- **Equipment vendors:** compare partition options and test an arbitrator design.
+- **Researchers:** repeat every simulator table with one command, change the assumptions and add new models.
+
+**How the document is organized**
+
+| Part | Question | Sections |
+| :--- | :--- | :--- |
+| **Problem** | What is shared, and why is it difficult? | Sections 1 to 3 |
+| **Model** | How much work does each RAT create, and which hardware does it run on? | Sections 4 to 7 |
+| **Design** | Who decides the split in every slot? | Section 8 |
+| **Evidence** | What do calculations and simulations show? | Sections 9 to 11 |
+| **Outlook** | What is uncertain, and what comes next? | Sections 12 and 13 |
+| **Reference** | Data, abbreviations and sources | Reference A, Reference B, Reference C and Reference D |
 
 ## 1. Research scope
 
@@ -166,7 +204,11 @@ These answers come from the calculations and the simulator in this repository. T
 
 | ID | Answer so far | Based on | Still open |
 | :--- | :--- | :--- | :--- |
-| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. This also holds with TDD. On a single TDD carrier, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. With beams, two devices per block bring up to 60% more data, but need about four times the cores. Neighbor cells should put the border between 5G and 6G in the same place. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
+| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
+| **RQ1**, TDD | Sharing also works with TDD. On a single carrier, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Sections 11.3 and 11.5 | Real switching time |
+| **RQ1**, beams | Two devices per block bring up to 60% more data, but need about four times the cores. | Section 11.7 | Real isolation between beams |
+| **RQ1**, neighbors | Neighbor cells should put the border between 5G and 6G in the same place. | Section 11.8 | Neighbors with their own arbitrator |
+| **RQ1**, control | Use the same control symbols for both RATs, unless there are many small packets. | Section 11.9 | Whether the 6G standard allows it |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
 | **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. In uplink, a block on the 7 GHz band is received 6 dB weaker than on mid-band, although it has four times the antenna ports. | Case 2 | The 6G numerology is not standardized |
 | **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. Two devices per block need about twice the memory. | Sections 7.4, 8 and 11.7 | Bus and memory contention inside a slot |
@@ -230,7 +272,7 @@ MRSS follows 4G/5G dynamic spectrum sharing (DSS), but starts from a better posi
 | Synchronization block (SSB) | 0.21% | 0.31% |
 | **Total** | **12.76%** | **18.61%** |
 
-If 6G needs a separate control region of its own, this cost is added again. That is why overlapping control regions matter in [section 8.10](#810-complex-conditions). The simulator does not model the control region yet.
+If 6G needs a separate control region of its own, this cost is added again. That is why overlapping control regions matter in [section 8.10](#810-complex-conditions). The simulator compares separate and overlapping regions in [section 11.9](#119-control-regions).
 
 ## 3. HW/SW co-design concepts
 
@@ -619,7 +661,7 @@ flowchart TB
 
 #### Full functional diagram
 
-![Full design of the proposed MRSS arbitrator: inputs, ten decision steps, outputs, and execution on the DSP pool and common memory](./mrss-arbitrator-design.svg)
+![Full design of the proposed MRSS arbitrator: inputs, ten decision steps, outputs, and execution on the DSP pool and common memory](./docs/images/mrss-arbitrator-design.svg)
 
 How to read it:
 
@@ -806,14 +848,14 @@ The script in section 11.2 passed 200,000 random input combinations for fixed si
 
 ### 8.10 Complex conditions
 
-The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 to 11.8) covers them.
+The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 to 11.9) covers them.
 
 **Radio resources**
 
 | Condition | Why it is hard | Proposed handling | Covered |
 | :--- | :--- | :--- | :---: |
 | **HARQ retransmissions** | They have deadlines and may collide with new traffic | Count them as priority demand | Simulator |
-| **Control region overlap** | 5G and 6G control messages compete for the same symbols | Start with separate regions, then test partial and full overlap | No |
+| **Control region overlap** | 5G and 6G control messages compete for the same symbols | Start with separate regions, then test partial and full overlap | Simulator (11.9) |
 | **Synchronization and reference signals** | Fixed positions cut holes in the other RAT's data | Keep a map per slot, and let data avoid those positions | Block count only |
 | **Random access and paging** | Must stay available even with no traffic | Fixed resources for each RAT | Block count only |
 | **IoT carriers** | Long-lived devices that cannot be moved | Reserve only while active, plus their reference signals | Script |
@@ -851,13 +893,13 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Fairness over time** | A fair slot does not mean a fair second | Track a running balance and adjust the 6G weight | No |
 | **Gaming** | A scheduler can ask for more than it needs | Compare requests with actual use and lower the trusted demand | No |
 
-**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Several carriers can also be combined with TDD, uplink power can be limited, devices can share blocks with beams, and neighbor cells can interfere. Next, add the control regions, which can take about 16% of the downlink ([section 2.3](#23-from-dss-to-mrss)).
+**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Several carriers can also be combined with TDD, uplink power can be limited, devices can share blocks with beams, neighbor cells can interfere, and both RATs can have control regions. The next steps are in [section 13.2](#132-roadmap).
 
 ### 8.11 How RRM is shared between the 5G and 6G schedulers
 
 Radio resource management (RRM) decides who may use the radio, and how much of it. Here it works in three layers. Some functions are common to both RATs, one splits the resources between them, and the rest stay separate in each scheduler. The common layer follows Ericsson's statement that one arbitration protocol can manage both systems under common RRM [[11]](#references). The division of functions below is part of this proposal.
 
-![RRM sharing between 5G and 6G: a common RRM layer, the arbitrator between two schedulers, and the same carrier divided among users in three situations](./rrm-sharing-5g-6g.svg)
+![RRM sharing between 5G and 6G: a common RRM layer, the arbitrator between two schedulers, and the same carrier divided among users in three situations](./docs/images/rrm-sharing-5g-6g.svg)
 
 **Which RRM function is shared**
 
@@ -992,6 +1034,8 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | Isolation between beams | 25 dB | 15 to 30 dB |
 | Load of the neighbor cells | 0% | 0% to 80% |
 | 6G share in the neighbor cells | 50% | 50% to 100% |
+| Control symbols, 5G + 6G | None | 2 + 0, 2 + 2 |
+| Overlap of the control regions | 0% | 0%, 50%, 100% |
 | CM per MRSS carrier | 24 banks of 256 KB | 12 to 48 banks |
 | Soft value width | 8 bits | 4 to 8 bits |
 | Acceleration model | Inline | Inline, look-aside |
@@ -1028,6 +1072,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E12** | Uplink with limited device power, for several cell sizes | RQ1, RQ3 |
 | **E13** | Several devices on the same blocks, for different core and bank counts | RQ1, RQ4 |
 | **E14** | Neighbor cells with different load, and with another border between 5G and 6G | RQ1, RQ3 |
+| **E15** | Separate and overlapping control regions, for different bursts and message sizes | RQ1 |
 
 ### 9.7 Tools
 
@@ -1035,7 +1080,7 @@ No single tool covers the whole problem, so combine levels and pass results betw
 
 | Level | Tool | Use it for |
 | :--- | :--- | :--- |
-| Analytic | [Section 11](#11-reference-calculation) | First sizing and sanity checks |
+| Analytic | [Section 11](#11-calculations-and-simulators) | First sizing and sanity checks |
 | Slot | [MRSS simulator](#113-slot-by-slot-simulator) | Arbitration, HARQ, DSP pool and CM limits |
 | Inside a slot | [Multi-carrier simulator](#114-several-carriers-with-different-slot-lengths) | DSP work of several carriers, in microseconds |
 | Link | [Sionna](https://nvlabs.github.io/sionna/) | Error rates and receiver algorithms |
@@ -1081,6 +1126,7 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E12** Uplink power | Ready | `sim/mrss_sim.py --experiment power`, `power-load`, `power-quality`, and `sim/multi_carrier.py --experiment power` |
 | **E13** Beams | Ready | `sim/mrss_sim.py --experiment beams`, `beams-memory`, `beams-always`, `beams-isolation`, and `sim/multi_carrier.py --experiment beams` |
 | **E14** Neighbor cells | Ready | `sim/mrss_sim.py --experiment neighbors`, `neighbors-border`, `neighbors-uplink`, `neighbors-beams`, and `sim/multi_carrier.py --experiment neighbors` |
+| **E15** Control regions | Ready | `sim/mrss_sim.py --experiment control`, `control-burst`, `control-size`, `control-beams`, and `sim/multi_carrier.py --experiment control` |
 
 ### 9.10 Calibration and validation
 
@@ -1260,7 +1306,7 @@ Separate pools need 2 + 29 + 111 = 142 cores, because each must handle its own f
 
 **Still to simulate:** measured daily traffic for each RAT.
 
-## 11. Reference calculation
+## 11. Calculations and simulators
 
 All code here needs only standard Python.
 
@@ -1370,9 +1416,9 @@ if __name__ == "__main__":
 python3 sim/mrss_sim.py                             # one run
 python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
-python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6 to 11.8, about 11 minutes
+python3 sim/mrss_sim.py --experiment all            # all tables below and in 11.6 to 11.9, about 14 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s sim                 # 121 tests, about 3 minutes
+python3 -m unittest discover -s tests               # 141 tests, about 3 minutes
 ```
 
 **What happens in each slot**
@@ -1424,6 +1470,7 @@ Example for `DDDSU`:
 | `--ul_power`, `--cell_m`, `--ul_quality` | 0, 300, 0.25 | Limited device power, see [section 11.6](#116-uplink-power-limits) |
 | `--beams`, `--beam_db`, `--beam_always` | 1, 25, 0 | Devices that share blocks, see [section 11.7](#117-beams) |
 | `--nb_load`, `--nb_share6`, `--nb_same_db` | 0, 0.5, 3 | Interference from neighbor cells, see [section 11.8](#118-neighbor-cells) |
+| `--ctrl5`, `--ctrl6`, `--ctrl_overlap`, `--ctrl_cce` | 0, 0, 0, 4 | Control regions, see [section 11.9](#119-control-regions) |
 | `--dl_cost`, `--dl_cm` | 1.0, 0.5 | DSP and CM cost of a downlink block, relative to uplink |
 | `--jitter`, `--headroom` | 0 | Random variation of the DSP load, and the margin planned for it |
 | `--burst` | 40 | Mean size of one burst, in resource blocks |
@@ -1433,7 +1480,7 @@ Example for `DDDSU`:
 | `--tb_rb` | 32 | Largest transport block, in resource blocks |
 | `--slots`, `--warmup` | 10,000, 500 | Run length in 500 µs slots, and slots left out of the statistics |
 | `--seed`, `--seeds` | 1, 5 | First random seed, and number of runs to average |
-| `--experiment` | – | `share`, `cost`, `pool`, `harq`, `jitter`, `switch`, `switch-stress`, `tdd`, `uplink`, `tdd-share`, `tdd-switch`, `power`, `power-load`, `power-quality`, `beams`, `beams-memory`, `beams-always`, `beams-isolation`, `neighbors`, `neighbors-border`, `neighbors-uplink`, `neighbors-beams` or `all` |
+| `--experiment` | – | `share`, `cost`, `pool`, `harq`, `jitter`, `switch`, `switch-stress`, `tdd`, `uplink`, `tdd-share`, `tdd-switch`, `power`, `power-load`, `power-quality`, `beams`, `beams-memory`, `beams-always`, `beams-isolation`, `neighbors`, `neighbors-border`, `neighbors-uplink`, `neighbors-beams`, `control`, `control-burst`, `control-size`, `control-beams` or `all` |
 | `--csv` | – | File for all results and settings |
 
 With P3, `--cores` and `--banks` are the size of each RAT's own pool.
@@ -1562,7 +1609,7 @@ With equal traffic in both directions, 50 µs per move changes the latency by le
 - **Uplink is the slower direction.** With DDDSU it has one slot in five, and each transfer waits for a report and a grant.
 - **Plan for variation.** About 10% headroom is needed if the DSP load varies by 5%.
 
-**Limits of the simulator:** one carrier and one cell. For several carriers, see section 11.4. It has no control channel limits, and beams only with `--beams` ([section 11.7](#117-beams)). Downlink quality changes only with beams or neighbor cells ([section 11.8](#118-neighbor-cells)). Uplink uses the same modulation and layers as downlink, so its throughput is optimistic unless `--ul_power` is set ([section 11.6](#116-uplink-power-limits)). Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
+**Limits of the simulator:** one carrier and one cell. For several carriers, see section 11.4. It has control regions only with `--ctrl5` and `--ctrl6` ([section 11.9](#119-control-regions)), and beams only with `--beams` ([section 11.7](#117-beams)). Downlink quality changes only with beams or neighbor cells ([section 11.8](#118-neighbor-cells)). Uplink uses the same modulation and layers as downlink, so its throughput is optimistic unless `--ul_power` is set ([section 11.6](#116-uplink-power-limits)). Downlink and uplink work use separate time windows in a slot and do not compete for cores, and changing a core from downlink to uplink work of the same RAT is free. The error rate is fixed instead of coming from a radio channel. Switching time is a setting, not a measured value, and it is the same for every move. Moving CM banks is free, because each buffer half is assigned before it is filled. Late DSP work counts as a failed block. The 6G cost factor is unknown today, so use the sweep, not a single value.
 
 ### 11.4 Several carriers with different slot lengths
 
@@ -1573,7 +1620,7 @@ python3 sim/multi_carrier.py                             # mid-band and new 6G b
 python3 sim/multi_carrier.py --cores 40 --piece_us 4     # change settings
 python3 sim/multi_carrier.py --split 11+37               # a separate pool per carrier
 python3 sim/multi_carrier.py --carriers mid,new,lte --sectors 3 --cores 115
-python3 sim/multi_carrier.py --experiment all            # all tables of 11.4 to 11.8 for several carriers, about 7 minutes
+python3 sim/multi_carrier.py --experiment all            # all tables of 11.4 to 11.9 for several carriers, about 8 minutes
 ```
 
 **Carriers**
@@ -2146,6 +2193,127 @@ Average of five runs on one mid-band carrier, and of three runs for two carriers
 
 **Limits:** the neighbor load is a setting. The neighbors do not run their own arbitrator and do not react to our cell. Only the first ring of sites is included, and other sectors of the same site are not. The interference of a burst stays the same until it is finished, and the scheduler knows it exactly. All cells use the same TDD pattern at the same time, so uplink and downlink of different cells never meet. Downlink noise is left out, because interference is much stronger at these cell sizes. The LTE carrier has no neighbors.
 
+### 11.9 Control regions
+
+Every downlink slot starts with a few symbols that tell the devices which blocks are theirs. This control region costs space for data. If 5G and 6G each have their own region, the cost is paid twice. If both use the same symbols, the space is paid once, but both RATs compete for the control messages. Both simulators can include this:
+
+```bash
+python3 sim/mrss_sim.py --tdd DDDSU --load5 0.3 --load6 0.3 --ul5 0.15 --ul6 0.15 --ctrl5 2 --ctrl6 2
+python3 sim/mrss_sim.py --experiment control             # also control-burst, control-size, control-beams
+python3 sim/multi_carrier.py --experiment control        # mid-band and the new band
+```
+
+**How it works**
+
+```text
+ symbol          0   1   2   3   4   5  ...  13
+ separate      | 5G    | 6G    | data            |   10 symbols for data, 22 + 22 messages
+ half shared   | 5G| ab| 6G| data                |   11 symbols for data, 11 + 11 messages and 11 common
+ same symbols  | ab    | data                    |   12 symbols for data, 22 common messages
+```
+
+The example has two symbols for each RAT and four elements per message. `ab` marks symbols that both RATs use.
+
+1. **Space.** Data gets the symbols that the control regions leave free, in full downlink slots and in S slots. Uplink slots have no control region. The offered traffic stays the same, so the regions make the carrier fuller.
+2. **Messages.** Every device that is served in a slot needs one control message, no matter how many blocks it gets. A region of 2 symbols and 273 blocks has 91 control channel elements (CCE) of 6 blocks each. A message takes 1 to 16 of them, more for devices with a weak signal.
+3. **Uplink grants.** They use the region of an earlier downlink slot. With DDDSU, the grants for the uplink slot are all in the third slot. Downlink is decided first, but has to leave a fair part for waiting uplink devices.
+4. **Sharing.** Each RAT first uses its own messages. Common messages are given out in turn, and what one RAT does not need goes to the other. The arbitrator then splits the blocks only between devices that have a message.
+
+As a check: with DDDSU, two symbols take 16.7% of the downlink. The published value in [section 2.3](#23-from-dss-to-mrss) is 16.48%.
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--ctrl5`, `--ctrl6` | 0 | Control symbols of each RAT per downlink slot, 0 to 3. 0 means that this region is not modelled |
+| `--ctrl_overlap` | 0 | Part of the shorter region that both RATs use: 0 separate, 1 same symbols |
+| `--ctrl_cce` | 4 | Mean number of elements per message. An assumption, not a measured value |
+
+**Results**
+
+Average of five runs on one mid-band carrier, and of three runs for two carriers. The first three tables use DDDSU with 30% uplink load. Latency is the 99th percentile, for the slower RAT.
+
+*Position of the regions*
+
+| Control symbols, 5G + 6G | Downlink load | Downlink latency | Uplink latency | Messages used |
+| :--- | ---: | ---: | ---: | ---: |
+| None | 50% | 5.5 ms | 8.1 ms | – |
+| 5G only: 2 | 50% | 6.4 ms | 8.0 ms | – |
+| 2 + 2, separate | 50% | 15.0 ms | 8.1 ms | 13% |
+| 2 + 2, half shared | 50% | 7.5 ms | 8.0 ms | 16% |
+| 2 + 2, same symbols | 50% | 6.4 ms | 8.1 ms | 23% |
+| None | 60% | 5.5 ms | 8.1 ms | – |
+| 5G only: 2 | 60% | 9.1 ms | 8.0 ms | – |
+| 2 + 2, separate | 60% | **Overload** | 8.1 ms | 14% |
+| 2 + 2, half shared | 60% | 21.3 ms | 8.1 ms | 20% |
+| 2 + 2, same symbols | 60% | 9.0 ms | 8.1 ms | 28% |
+| None | 70% | 6.4 ms | 8.0 ms | – |
+| 5G only: 2 | 70% | 50.7 ms | 8.0 ms | – |
+| 2 + 2, separate | 70% | **Overload** | 8.1 ms | 14% |
+| 2 + 2, half shared | 70% | **Overload** | 8.0 ms | 21% |
+| 2 + 2, same symbols | 70% | 47.8 ms | 8.2 ms | 33% |
+
+*Size of the bursts, with 50% downlink load*
+
+| Mean burst | Control symbols, 5G + 6G | Downlink latency | Uplink latency | Messages used |
+| :--- | ---: | ---: | ---: | ---: |
+| 17 kB | 2 + 2, separate | 15.0 ms | 8.1 ms | 13% |
+| 17 kB | 2 + 2, half shared | 7.5 ms | 8.0 ms | 16% |
+| 17 kB | 2 + 2, same symbols | 6.4 ms | 8.1 ms | 23% |
+| 9 kB | 2 + 2, separate | 8.3 ms | 8.0 ms | 21% |
+| 9 kB | 2 + 2, half shared | 6.1 ms | 8.0 ms | 27% |
+| 9 kB | 2 + 2, same symbols | 5.5 ms | 8.0 ms | 40% |
+| 4 kB | 2 + 2, separate | 6.3 ms | 8.0 ms | 38% |
+| 4 kB | 2 + 2, half shared | 5.5 ms | 8.0 ms | 50% |
+| 4 kB | 2 + 2, same symbols | 6.0 ms | 10.0 ms | 74% |
+| 2 kB | 2 + 2, separate | 98.2 ms | 9.1 ms | 71% |
+| 2 kB | 2 + 2, half shared | **Overload** | **Overload** | 80% |
+| 2 kB | 2 + 2, same symbols | **Overload** | **Overload** | 88% |
+
+*Size of a message, with 50% downlink load and bursts of 17 kB*
+
+| Elements per message | Control symbols, 5G + 6G | Downlink latency | Uplink latency | Messages used |
+| :--- | ---: | ---: | ---: | ---: |
+| 4 | 2 + 2, separate | 15.0 ms | 8.1 ms | 13% |
+| 4 | 2 + 2, half shared | 7.5 ms | 8.0 ms | 16% |
+| 4 | 2 + 2, same symbols | 6.4 ms | 8.1 ms | 23% |
+| 8 | 2 + 2, separate | 14.6 ms | 8.2 ms | 25% |
+| 8 | 2 + 2, half shared | 7.6 ms | 8.3 ms | 35% |
+| 8 | 2 + 2, same symbols | 6.5 ms | 9.4 ms | 45% |
+| 16 | 2 + 2, separate | 17.0 ms | 10.8 ms | 55% |
+| 16 | 2 + 2, half shared | **Overload** | 32.5 ms | 82% |
+| 16 | 2 + 2, same symbols | **Overload** | **Overload** | 89% |
+
+*Two devices per block, with 100% load, without TDD, on 42 cores*
+
+| Elements per message | Control symbols, 5G + 6G | Latency | Devices per block | DSP cores used | Messages used |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| – | None | 4.0 ms | 1.6 | 24 | – |
+| 4 | 2 + 2, separate | **Overload** | 2.0 | 28 | 28% |
+| 4 | 2 + 2, same symbols | 5.5 ms | 1.8 | 31 | 50% |
+| 8 | 2 + 2, separate | **Overload** | 2.0 | 28 | 57% |
+| 8 | 2 + 2, same symbols | 23.9 ms | 1.8 | 31 | 95% |
+
+*Two carriers with TDD on 40 shared cores, with 60% load in both directions*
+
+| Control symbols, 5G + 6G | Mid-band downlink | New-band downlink | Mid-band uplink | New-band uplink |
+| :--- | ---: | ---: | ---: | ---: |
+| None | 8.0 ms | 1.4 ms | 17.3 ms | 2.8 ms |
+| 5G only: 2 | 8.7 ms | 1.4 ms | 17.2 ms | 2.8 ms |
+| 2 + 2, separate | **Overload** | 2.2 ms | 18.5 ms | 2.7 ms |
+| 2 + 2, same symbols | 8.7 ms | 2.2 ms | 17.7 ms | 2.7 ms |
+| 2 + 1, same symbols | 8.8 ms | 1.8 ms | 17.3 ms | 4.0 ms |
+
+**What this shows**
+
+- **A second control region is expensive.** With separate regions, the carrier is overloaded at 60% downlink load. If both RATs use the same symbols, it still carries 70%, the same as with the 5G region alone.
+- **Many small bursts turn this around.** With bursts of 2 kB, common symbols run out of messages while blocks are still free, and both directions are overloaded. Separate regions still carry this traffic, although with high latency.
+- **Let slow control choose the overlap.** Large downloads need the space, and many small packets need the messages. The best choice depends on the traffic, so it should be a policy and not a fixed design.
+- **Weak devices need larger messages.** With 16 elements per message, only separate regions carry the traffic.
+- **Beams depend on the control region.** Every device on a shared block needs its own message. With 8 elements per message, common symbols are 95% full, and latency rises from 4.0 to 24 ms.
+- **Beams can hide a lack of space, at the price of cores.** With the same symbols for both RATs, more blocks are shared, and the cores in use rise.
+- **The DSP pool cannot shrink.** Control regions make downlink slots smaller, but uplink slots keep all 273 blocks, so the largest slot still needs the same cores.
+
+**Limits:** a control region covers the whole width of the carrier, and data never uses its free parts. The layout in [section 8.3](#83-resource-classes), where each RAT has control only on its own blocks, is not modelled separately. All messages have the same size. A device looks for its messages only in certain places, and such collisions are left out, so real regions carry fewer messages. Whether 5G and 6G can use the same symbols at all is still under discussion ([section 8.1](#81-what-ericsson-has-published)). Control messages are never lost. LTE has no control region here.
+
 ## 12. Assumptions and open points
 
 | Topic | What to know |
@@ -2156,11 +2324,52 @@ Average of five runs on one mid-band carrier, and of three runs for two carriers
 | **Compute power** | The specification gives a cell-site compute envelope of 100–300 W but models 450 W and 720 W of baseband power per site. Decide which limit applies before using power as a constraint. |
 | **DSP and CM sizes** | Based on an assumed 10 GFLOPS per core and 256 KB per bank. They are not figures for any Ericsson product. |
 | **Arbitrator** | A proposal built on public information. It splits whole resource blocks. Uplink power is included only with `--ul_power`, beams only with `--beams`, and neighbor cells only with `--nb_load`. |
-| **Control channels** | The 5G control region can take about 16% of downlink resources ([section 2.3](#23-from-dss-to-mrss)). The simulator leaves it out, so its throughput is optimistic. |
+| **Control channels** | The 5G control region can take about 16% of downlink resources ([section 2.3](#23-from-dss-to-mrss)). The simulator includes control regions only with `--ctrl5` and `--ctrl6`. Results without them are optimistic. |
 | **Security** | Isolation between RATs, vendors and AI tenants is described in section A6 but not modelled. |
 | **Timing budget** | Design targets from the specification, not measurements. |
 | **Power and cost** | Model outputs that depend on the assumptions in section A4. |
 | **Not covered** | Mobility, core network performance and O-RAN interfaces. |
+
+## 13. Future improvements
+
+### 13.1 Prepared for change
+
+The 6G standard, the hardware and the traffic will all change. The study therefore keeps uncertain values as settings, not as fixed parts of the design.
+
+| What may change | How the study is prepared | What to update |
+| :--- | :--- | :--- |
+| **6G slot length and bandwidth** | Each carrier type has its own radio profile | The profile in `sim/multi_carrier.py` and [section 4](#4-rat-profiles) |
+| **6G receiver cost** | Separate DSP and memory cost for each RAT | `--cost6`, `--cm6` |
+| **Faster DSP cores or accelerators** | Work is counted in operations first, then converted to cores | Core rate in section 5 and the constants in the simulator |
+| **Control region rules** | Separate, partly shared and fully shared regions | `--ctrl_overlap` |
+| **More antennas** | Beam width follows from the number of antenna ports | The radio profile, and the cost formulas in section 5 |
+| **Better decision rules** | The arbitrator is one function with clear inputs and outputs | Only the rule, while the hardware limits stay the same |
+
+### 13.2 Roadmap
+
+These steps are planned and not part of the repository yet. They are listed in the suggested order.
+
+| Step | What it adds | Finished when |
+| :--- | :--- | :--- |
+| **1. Arbitrator in C++** | Shows whether a decision fits the 30 µs budget of section 8.5 | It gives the same splits as the Python version, and its slowest decision is measured |
+| **2. Neighbor cells with their own arbitrator** | Lets cells align the border between 5G and 6G, see section 11.8 | Aligned and free borders are compared over time |
+| **3. Agent for slow control** | Adapts the sharing policy to the traffic, see section 13.3 | It beats the best fixed policy on traffic it was not trained on |
+| **4. Bus and memory timing** | Finds delays inside a slot that average load hides | Section 9.2 is simulated for single slots |
+| **5. Sensing and edge AI in the simulator** | Answers RQ5 with simulation instead of calculation | AI load is added without late radio slots |
+| **6. Neural receivers** | Tests the largest unknown in the 6G cost | Their cost per block is measured on an accelerator |
+| **7. Calibration on a test system** | Turns requirements into predictions | Section 9.10 is completed with measured values |
+
+### 13.3 Where agents and learning fit
+
+How fast a decision must be made decides which method can be used.
+
+| Decision | Time available | Suitable method |
+| :--- | :--- | :--- |
+| Split of blocks, cores and memory in each slot | About 30 µs | Fixed rule, or a small trained model whose result the arbitrator checks. Language models are too slow |
+| Sharing policy: 6G weight, overlap of control regions, use of beams, border with neighbors | Seconds to minutes | Learning agent in the slow control block of section 8.2 |
+| Planning: pool size, rollout stage, energy | Hours to months | Optimization or planning agents, with approval by a person |
+
+An agent should only propose settings. The hardware limits, the guaranteed shares and the last safe split of section 8.7 stay outside its control, so a bad proposal cannot cause late slots. Ericsson researchers have already studied reinforcement learning for the split between LTE and NR [[12]](#references). The simulators can serve as the training environment, with the fixed rule as the baseline.
 
 ## Reference A: specification
 
@@ -2377,6 +2586,7 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | Term | Meaning |
 | :--- | :--- |
 | **BLER** | Block error rate |
+| **CCE** | Control channel element, the unit of control messages |
 | **CM** | Common memory, shared by the DSP cores |
 | **CORESET** | Control resource set, the region that carries control messages |
 | **CSI** | Channel state information |
@@ -2421,18 +2631,28 @@ Until then, the 6G hardware described here is a target design rather than a stan
 
 ## Documents in this repository
 
+```text
+README.md         this document
+docs/             the PDF version, and the diagrams in docs/images/
+sim/              the two simulators
+sim/models/       radio models that both simulators use
+tests/            tests, one file per simulator and model
+tools/            script that builds the PDF
+```
+
 | File | Contents |
 | :--- | :--- |
 | [README.md](./README.md) | This document |
-| [5G_vs_6G_Hardware_Partitioning_Deployment.pdf](./5G_vs_6G_Hardware_Partitioning_Deployment.pdf) | The same content as one PDF, with table of contents, bookmarks and page numbers |
-| [mrss-arbitrator-design.svg](./mrss-arbitrator-design.svg) | Diagram of the arbitrator design |
-| [rrm-sharing-5g-6g.svg](./rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
+| [docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf](./docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf) | The same content as one PDF, with table of contents, bookmarks and page numbers |
+| [docs/images/mrss-arbitrator-design.svg](./docs/images/mrss-arbitrator-design.svg) | Diagram of the arbitrator design |
+| [docs/images/rrm-sharing-5g-6g.svg](./docs/images/rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
 | [sim/multi_carrier.py](./sim/multi_carrier.py) | Simulator for several carriers with different slot lengths, with or without TDD |
-| [sim/uplink_power.py](./sim/uplink_power.py) | Uplink power model, used by both simulators |
-| [sim/beams.py](./sim/beams.py) | Beam model, used by both simulators |
-| [sim/neighbors.py](./sim/neighbors.py) | Interference from neighbor cells, used by both simulators |
-| [sim/test_mrss_sim.py](./sim/test_mrss_sim.py), [sim/test_multi_carrier.py](./sim/test_multi_carrier.py), [sim/test_uplink_power.py](./sim/test_uplink_power.py), [sim/test_beams.py](./sim/test_beams.py), [sim/test_neighbors.py](./sim/test_neighbors.py) | Tests for the simulators |
+| [sim/models/uplink_power.py](./sim/models/uplink_power.py) | Uplink power model, used by both simulators |
+| [sim/models/beams.py](./sim/models/beams.py) | Beam model, used by both simulators |
+| [sim/models/neighbors.py](./sim/models/neighbors.py) | Interference from neighbor cells, used by both simulators |
+| [sim/models/control.py](./sim/models/control.py) | Control regions, used by both simulators |
+| [tests/test_mrss_sim.py](./tests/test_mrss_sim.py), [tests/test_multi_carrier.py](./tests/test_multi_carrier.py), [tests/test_uplink_power.py](./tests/test_uplink_power.py), [tests/test_beams.py](./tests/test_beams.py), [tests/test_neighbors.py](./tests/test_neighbors.py), [tests/test_control.py](./tests/test_control.py) | Tests for the simulators |
 | [tools/build_pdf.py](./tools/build_pdf.py) | Builds the PDF from this README |
 
 **Update the PDF** after every change to this README. This needs Google Chrome, Chromium or Edge, and an internet connection for the diagrams:

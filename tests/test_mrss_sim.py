@@ -1,11 +1,16 @@
-"""Tests for the MRSS simulator. Run: python3 -m unittest discover -s sim
+"""Tests for the MRSS simulator. Run: python3 -m unittest discover -s tests
 
 Author: Rajib Dash
 """
 import math
 import random
+import sys
 import unittest
 from dataclasses import replace
+from pathlib import Path
+
+# The simulators are in another folder, so Python needs to know where to find them
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
 
 from mrss_sim import (CARRIER_RB, CORES_PER_RB, INFO_BITS_PER_RB, SLOT_MS, Config, Limits,
                       Slot, arbitrate, frame, simulate)
@@ -257,7 +262,7 @@ class Simulation(unittest.TestCase):
             self.assertLessEqual(max(sum(row["cores"]) for row in trace), cfg.cores)
 
     def test_tdd_goodput_matches_offered_load(self):
-        """All four flows must deliver their traffic, and uplink loads must mean the uplink slots."""
+        """All four flows deliver their traffic, and uplink loads are shares of the uplink slots."""
         out = simulate(replace(SHORT, slots=20000, tdd="DDDSU", ul5=0.3, ul6=0.3))
         for name in ("5g", "6g", "ul_5g", "ul_6g"):
             self.assertAlmostEqual(out[f"goodput_{name}_gbps"] / out[f"offered_{name}_gbps"], 1,

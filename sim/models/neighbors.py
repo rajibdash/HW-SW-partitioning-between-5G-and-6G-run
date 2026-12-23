@@ -13,8 +13,8 @@ Author: Rajib Dash
 import math
 from dataclasses import dataclass
 
-from beams import SECTOR_DEG, beam_width_deg
-from uplink_power import MIN_DISTANCE_M, SHADOW_DB, Device, path_loss_db
+from models.beams import SECTOR_DEG, beam_width_deg
+from models.uplink_power import MIN_DISTANCE_M, SHADOW_DB, Device, path_loss_db
 
 SITES = 6                      # neighbor sites in the first ring
 NEIGHBOR_BLOCKS = 40           # most blocks that an uplink device next door uses in a slot

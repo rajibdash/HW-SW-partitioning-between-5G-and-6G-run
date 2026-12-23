@@ -1,19 +1,24 @@
 """Tests for interference from neighbor cells, alone and in both simulators.
 
-Run with:  python3 -m unittest discover -s sim
+Run with:  python3 -m unittest discover -s tests
 
 Author: Rajib Dash
 """
 import math
 import random
+import sys
 import unittest
 from dataclasses import replace
+from pathlib import Path
+
+# The simulators are in another folder, so Python needs to know where to find them
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sim"))
 
 import mrss_sim
 import multi_carrier
 from mrss_sim import CARRIER_RB, Config, DeviceFlow
-from neighbors import Neighbors, other_rat
-from uplink_power import UNLIMITED, Device, Uplink, best_quality, quality
+from models.neighbors import Neighbors, other_rat
+from models.uplink_power import UNLIMITED, Device, Uplink, best_quality, quality
 
 BASE = Config(slots=2500, warmup=250, load5=0.25, load6=0.25, nb_load=0.5)
 SITE = multi_carrier.Site(time_ms=300, warmup_ms=40, tdd_mid="DDDDDDDSUU", tdd_new="DDDSU",

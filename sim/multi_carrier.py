@@ -5,7 +5,7 @@ mrss_sim.py follows one carrier and counts whole cores per slot. This module add
 question of time: a 125 us slot and a 500 us slot need the same cores at different moments.
 It follows every piece of DSP work in microseconds and reuses the arbitrator, the queues,
 HARQ and the TDD rules from mrss_sim.py. Each carrier can have its own TDD pattern.
-Needs only standard Python (3.9 or later). See README.md, sections 11.4 to 11.8.
+Needs only standard Python (3.11 or later). See README.md, sections 11.4 to 11.9.
 
   python3 sim/multi_carrier.py                               # mid-band and new 6G band
   python3 sim/multi_carrier.py --cores 40 --piece_us 16      # change settings
@@ -25,14 +25,17 @@ import random
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, fields, replace
+from functools import partial
 from types import SimpleNamespace
 
-from mrss_sim import (CARRIER_RB, CORES_PER_RB, FEEDBACK_DELAY, INFO_BITS_PER_RB, SPECIAL_DL,
-                      WINDOW_US, Config, Flow, arbitrate, arbitrate_beams, device_flows,
+from mrss_sim import (CARRIER_RB, CORES_PER_RB, FEEDBACK_DELAY, INFO_BITS_PER_RB, WINDOW_US,
+                      Config, Flow, arbitrate, arbitrate_beams, device_flows,
                       frame, percentile)
 from mrss_sim import _largest as largest
-from beams import sharing_levels
-from uplink_power import Uplink
+from models.beams import sharing_levels
+from models.control import Control, used_symbols
+from models.control import check as check_control
+from models.uplink_power import Uplink
 
 TICK_US = 125                                  # shortest slot, all others are multiples of it
 WINDOW_SHARE = 32 / 125                        # part of a slot in which its DSP work must be done
@@ -107,6 +110,10 @@ class Site:
     nb_load: float = 0.0       # load of the neighbor cells, 0 to 1. Not for LTE
     nb_share6: float = 0.5     # 6G share of the carrier in the neighbor cells
     nb_same_db: float = 3.0    # suppression of interference from the same RAT
+    ctrl5: int = 0             # control symbols of 5G in each downlink slot, 0 to 3
+    ctrl6: int = 0             # control symbols of 6G. 0: not modelled. Not for LTE
+    ctrl_overlap: float = 0.0  # part of the shorter region that both RATs use, 0 to 1
+    ctrl_cce: float = 4.0      # mean size of a control message, in elements (CCE)
     dir_switch: int = 0        # 1: a core also loses switch_us between downlink and uplink
     burst: float = 40          # mean size of one arrival, in resource blocks
     bler: float = 0.1          # error rate of the first transmission
@@ -140,11 +147,13 @@ class Frame:
     def __init__(self, site, name):
         """Read the pattern of a carrier type."""
         self.radio, self.tdd = CARRIERS[name], site.tdd(name)
-        slots, self.plan = frame(Config(tdd=self.tdd, ul_prep=site.ul_prep, dl_cost=site.dl_cost))
-        rb = self.radio.rb
-        self.slots = [replace(t, carrier=rb if t.carrier == CARRIER_RB else int(rb * SPECIAL_DL))
-                      for t in slots]
-        self.length_us = len(slots) * self.radio.slot_us
+        # Control symbols of the two RAT places. A place that is not used has none.
+        self.regions = tuple(n if rat and name != "lte" else 0
+                             for n, rat in zip((site.ctrl5, site.ctrl6), self.radio.rats))
+        cfg, rb = Config(tdd=self.tdd, ul_prep=site.ul_prep, dl_cost=site.dl_cost), self.radio.rb
+        self.empty, self.plan = frame(cfg, rb)             # slots without control regions
+        self.slots, _ = frame(cfg, rb, used_symbols(self.regions, site.ctrl_overlap))
+        self.length_us = len(self.slots) * self.radio.slot_us
 
     def kind(self, slot):
         """Direction and size of a slot. The pattern repeats."""
@@ -414,7 +423,8 @@ class Cell:
         slots, plan = self.frame.slots, self.frame.plan
         # Traffic is a share of the blocks that its direction has in an average slot.
         # Flow counts the load as a share of the mid-band carrier.
-        share = [sum(t.carrier for t in slots if t.uplink == up) / len(slots) / CARRIER_RB
+        empty = self.frame.empty
+        share = [sum(t.carrier for t in empty if t.uplink == up) / len(empty) / CARRIER_RB
                  for up in (False, True)]
         self.flows = [Flow(load * share[i // 2]) for i, load in enumerate(site.loads(name))]
         if not self.frame.tdd:
@@ -430,6 +440,9 @@ class Cell:
                                       self.radio.freq_ghz, self.radio.ports)
         self.levels = sharing_levels(site.beams if name != "lte" else 1)
         self.shared = {}                       # slots with their sharing of blocks
+        self.control = Control(slots, plan, self.radio.rb, self.frame.regions, site.ctrl_overlap,
+                               site.ctrl_cce) if any(self.frame.regions) else None
+        self.messages = {}                     # slot -> control messages per RAT
         self.traffic = [random.Random(f"{site.seed}-{tag}traffic-{r}")
                         for r in ("5G", "6G", "5G-UL", "6G-UL")]
         self.channel = random.Random(f"{site.seed}-{tag}channel")
@@ -488,6 +501,7 @@ class Cell:
         rb, before = self.grants.pop(slot), self.frame.before(slot)
         kind = self.shared.pop(slot, self.frame.kind(slot))
         jobs = self.ready.pop(slot, {})
+        self.messages.pop(slot - 1, None)
         known_at = slot + FEEDBACK_DELAY
         while before and not self.frame.kind(known_at - 1).uplink:
             known_at += 1                      # the device reports in the next uplink slot
@@ -496,6 +510,8 @@ class Cell:
             f = 2 * kind.uplink + r
             flow = self.flows[f]
             flow.sharing = kind.sharing
+            if self.control:
+                flow.messages = self.messages.get(slot, (0, 0))[r]
             sent = flow.send(rb[r] - self.radio.fixed[r], self.site.tb_rb)
             blocks = flow.dsp_blocks(sent) + self.radio.fixed[r]
             flow.stat["sent"] += sum(b.rb for b in sent) * counted
@@ -511,6 +527,13 @@ class Cell:
                 flow.stat["data"] += block.data * counted * (block.tx == 1)
                 self.in_air.setdefault(known_at, []).append((f, block, job, slot))
 
+    def _allow(self, target, uplink, ahead, devices):
+        """Take control messages for a slot, and remember them until it is sent."""
+        self.messages[target] = self.control.assign(
+            target, uplink, ahead, devices,
+            lambda up: [f.waiting_devices(up) for f in self.flows[2 * up:2 * up + 2]])
+        return self.messages[target]
+
     def decide(self, slot):
         """Step 4: decide later slots from the demand that is known now."""
         plan = self.frame.plan
@@ -519,23 +542,29 @@ class Cell:
             budget = Budget(self, self.planner.budget(self.name, self.sector, target))
             if len(self.levels) > 1:
                 coming = [[(g[r] - self.radio.fixed[r],
-                            self.shared[t].sharing if t in self.shared else (1, 1.0))
+                            self.shared[t].sharing if t in self.shared else (1, 1.0),
+                            self.messages[t][r] if t in self.messages else None)
                            for t, g in sorted(self.grants.items())
                            if self.frame.kind(t).uplink == kind.uplink] for r in (0, 1)]
                 flows = self.flows[2 * kind.uplink:2 * kind.uplink + 2]
-                split, kind = arbitrate_beams(flows, coming, budget, slot % 2, kind, self.levels)
+                allow = None
+                if self.control:
+                    allow = partial(self._allow, target, kind.uplink, ahead)
+                split, kind = arbitrate_beams(flows, coming, budget, slot % 2, kind, self.levels,
+                                              allow)
                 self.shared[target] = kind
                 self._plan(target, split, budget, kind)
                 continue
-            need, prio = [], []
-            for r in (0, 1):
-                flow = self.flows[2 * kind.uplink + r]
-                # Blocks already granted for earlier slots of the same direction
-                coming = [g[r] - self.radio.fixed[r] for t, g in self.grants.items()
-                          if self.frame.kind(t).uplink == kind.uplink]
-                blocks, urgent = flow.demand(coming, kind.uplink)
-                need.append(blocks)
-                prio.append(urgent)
+            pair = self.flows[2 * kind.uplink:2 * kind.uplink + 2]
+            # Blocks already granted for earlier slots of the same direction
+            coming = [[g[r] - self.radio.fixed[r] for t, g in self.grants.items()
+                       if self.frame.kind(t).uplink == kind.uplink] for r in (0, 1)]
+            wanted = [flow.demand(coming[r], kind.uplink) for r, flow in enumerate(pair)]
+            if self.control:
+                allowed = self._allow(target, kind.uplink, ahead, [flow.asked for flow in pair])
+                wanted = [flow.demand(coming[r], kind.uplink, allowed[r])
+                          for r, flow in enumerate(pair)]
+            need, prio = [w[0] for w in wanted], [w[1] for w in wanted]
             self._plan(target, arbitrate(need, prio, budget, slot % 2, kind), budget, kind)
         old = slot - 2 * self.planner.reach // self.radio.slot_us - 8
         self.planner.planned.pop((self.name, self.sector, old), None)     # not needed any more
@@ -633,6 +662,7 @@ def simulate(site, arrivals=None):
         raise ValueError("ul_power needs a tdd pattern, because only uplink is limited")
     if not 0 <= site.nb_load <= 1 or not 0 <= site.nb_share6 <= 1:
         raise ValueError("nb_load and nb_share6 must be 0 to 1")
+    check_control((site.ctrl5, site.ctrl6), site.ctrl_overlap, site.ctrl_cce)
     groups = groups_of(site, names)
     planner = Planner(site, names, groups)
     pool = Pool(groups, site.piece_us, site.switch_us)
@@ -716,7 +746,7 @@ def summary(site, cells, pool, groups, before, time_us):
 # --- Experiments ---------------------------------------------------------------
 
 def experiments(base):
-    """Experiments of README sections 11.4 to 11.8: {name: (title, columns that vary, runs)}."""
+    """Experiments of README sections 11.4 to 11.9: {name: (title, columns that vary, runs)}."""
     def pools(sizes, split, site, headroom=0.0):
         """The same site with separate pools first, then with shared pools of several sizes.
 
@@ -783,6 +813,13 @@ def experiments(base):
                       [replace(tdd, cores=40, headroom=0.0625, mid5=0.25, mid6=0.25, new=0.5,
                                mid5_ul=0.15, mid6_ul=0.15, new_ul=0.2, ul_power=23.0,
                                nb_load=n) for n in (0.0, 0.2, 0.5, 0.8)]),
+        "control": ("Control regions on both carriers, 40 shared cores",
+                    ("ctrl5", "ctrl6", "ctrl_overlap"),
+                    [replace(tdd, cores=40, headroom=0.0625, mid5=0.3, mid6=0.3, new=0.6,
+                             mid5_ul=0.3, mid6_ul=0.3, new_ul=0.6, ctrl5=a, ctrl6=b,
+                             ctrl_overlap=o)
+                     for a, b, o in ((0, 0, 0.0), (2, 0, 0.0), (2, 2, 0.0), (2, 2, 1.0),
+                                     (2, 1, 1.0))]),
         "tdd-site": ("Three sectors with TDD, and LTE without", ("split", "total_cores"),
                      pools((142, 125, 119, 110), "29+111+2",
                            replace(full, tdd_mid=tdd.tdd_mid, tdd_new=tdd.tdd_new, piece_us=2.0),
