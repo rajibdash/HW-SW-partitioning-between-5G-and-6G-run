@@ -283,7 +283,7 @@ Two further points apply during rollout:
 
 Running 5G, 6G and AI on one compute pool makes the accelerator a central design decision. NVIDIA, for example, says its AI Aerial platform can allocate 5G and AI workloads dynamically on the same GPU and move to 6G through a software upgrade [[5]](#references). These are vendor claims.
 
-The rest of this section comes from the [NVIDIA vs. Huawei comparison](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) (December 2026), which looks at data-centre accelerators. These chips exceed the 100–300 W cell-site compute envelope given in the specification, so the comparison is more relevant to regional or central sites than to the cell site.
+The rest of this section comes from the [NVIDIA vs. Huawei comparison](./5G_vs_6G_Hardware_Partitioning_Combined.pdf) (December 2026, pages 10–13 of the combined PDF), which looks at data-centre accelerators. These chips exceed the 100–300 W cell-site compute envelope given in the specification, so the comparison is more relevant to regional or central sites than to the cell site.
 
 In short, the comparison finds that NVIDIA leads by 3 to 4 years on individual chips: compute density, memory bandwidth, energy efficiency and software maturity. Huawei, limited by U.S. export controls on advanced lithography, reaches similar or higher total compute per system by linking many more chips with optical interconnects, at the cost of much higher power use.
 
@@ -350,14 +350,15 @@ Until then, the 6G hardware described here is a target design rather than a stan
 
 ## Documents in this repository
 
-| Document | Contents |
-| :--- | :--- |
-| [All documents combined (PDF)](./5G_vs_6G_Hardware_Partitioning_Combined.pdf) | The three PDFs below in one file, with bookmarks |
-| [Specification v4 (PDF)](./5G_vs_6G_Hardware_Partitioning_Specification-v4.pdf) | Latest version |
-| [Specification v3 (PDF)](./5G_vs_6G_Hardware_Partitioning_Specification-v3.pdf) | Previous version, including its own timing budget |
-| [NVIDIA vs. Huawei AI chips (PDF)](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) | Source of the comparison in [Accelerator choice](#accelerator-choice) |
+All source documents are in one bookmarked file: [5G_vs_6G_Hardware_Partitioning_Combined.pdf](./5G_vs_6G_Hardware_Partitioning_Combined.pdf).
 
-The [full specification](#full-specification) above combines both versions.
+| Pages | Document | Contents |
+| :--- | :--- | :--- |
+| 1–4 | Specification v4 | Latest version |
+| 5–9 | Specification v3 | Previous version, including its own timing budget |
+| 10–13 | NVIDIA vs. Huawei AI chips | Source of the comparison in [Accelerator choice](#accelerator-choice) |
+
+The [full specification](#full-specification) above combines v3 and v4.
 
 ## References
 
