@@ -11,11 +11,14 @@ import unittest
 from dataclasses import replace
 
 import mrss_sim
-from multi_carrier import CARRIERS, Job, Planner, Pool, Site, groups_of, simulate
+from multi_carrier import CARRIERS, Frame, Job, Planner, Pool, Site, groups_of, simulate
 
 # Short run without channel errors, so that results are easy to predict
 QUICK = Site(time_ms=300, warmup_ms=50, bler=0.0)
 KEYS = ("mid_5g", "mid_6g", "new_6g", "lte_lte")
+UL_KEYS = ("mid_ul_5g", "mid_ul_6g", "new_ul_6g")
+# TDD on both carriers, with program changes between downlink and uplink
+TDD = replace(QUICK, tdd_mid="DDDDDDDSUU", tdd_new="DDDSU", piece_us=2.0, dir_switch=1, bler=0.1)
 
 
 class PoolTest(unittest.TestCase):
@@ -90,18 +93,18 @@ class PlannerTest(unittest.TestCase):
 
     def full(self, plan, name):
         """Pieces of a completely used slot."""
-        return plan.pieces(name, CARRIERS[name].rb)
+        return plan.pieces(name, CARRIERS[name].rb, mrss_sim.Slot())
 
     def test_full_guarantee(self):
         """With 48 cores, both carriers can always use their whole bandwidth."""
         plan = self.plan(cores=48)
         for name in ("mid", "new"):
-            self.assertEqual(plan.guarantee[name], self.full(plan, name))
+            self.assertEqual(list(plan.guarantee[name].values()), [self.full(plan, name)])
 
     def test_smaller_guarantee(self):
         """With 32 cores there is less for everyone, but always the same share."""
         plan = self.plan(cores=32)
-        shares = [plan.guarantee[n] / self.full(plan, n) for n in ("mid", "new")]
+        shares = [max(plan.guarantee[n].values()) / self.full(plan, n) for n in ("mid", "new")]
         self.assertLess(max(shares), 1)
         self.assertAlmostEqual(shares[0], shares[1], delta=0.02)
 
@@ -124,7 +127,7 @@ class SimulationTest(unittest.TestCase):
 
     def check(self, result):
         """Rules for every run: no block is lost from the books, cores stay in the pool."""
-        for key in KEYS:
+        for key in KEYS + UL_KEYS:
             self.assertEqual(result[f"balance_{key}"], 0)
         self.assertLessEqual(result["peak_cores"], result["total_cores"])
 
@@ -199,9 +202,118 @@ class SimulationTest(unittest.TestCase):
         for change in ({"carriers": "mid,mid"}, {"carriers": "wifi"}, {"carriers": ""},
                        {"split": "48"}, {"split": "11+37", "pinned": 5}, {"pinned": 48},
                        {"piece_us": 0.0}, {"headroom": 1.0}, {"sectors": 0}, {"cores": 1},
-                       {"warmup_ms": 300}):
+                       {"warmup_ms": 300}, {"tdd_mid": "DDX"}, {"tdd_new": "DDD"},
+                       {"tdd_mid": "DU", "ul_prep": 0}):
             with self.assertRaises(ValueError, msg=str(change)):
                 simulate(replace(QUICK, **change))
+
+
+class FrameTest(unittest.TestCase):
+    """Slot types and time windows with TDD."""
+
+    def test_windows(self):
+        """Downlink work ends when the slot starts, uplink work starts when the slot ends."""
+        frame = Frame(replace(QUICK, tdd_new="DDDSU"), "new")
+        self.assertEqual(frame.window(3), (375 - 32, 375))
+        self.assertEqual(frame.window(4), (625, 625 + 32))
+        self.assertEqual(Frame(QUICK, "new").window(3), (500, 532))
+
+    def test_sizes(self):
+        """An S slot has room for 6 of 14 symbols of downlink data."""
+        frame = Frame(replace(QUICK, tdd_new="DDDSU"), "new")
+        self.assertEqual([frame.kind(i).carrier for i in range(5)], [264, 264, 264, 113, 264])
+        self.assertEqual(frame.length_us, 625)
+
+
+class TddTest(unittest.TestCase):
+    """Complete runs with TDD."""
+
+    def late(self, result):
+        """Highest share of late slots of all flows."""
+        return max(result[f"late_{key}"] for key in KEYS + UL_KEYS)
+
+    def check(self, result):
+        """No block is lost from the books, and cores stay in the pool."""
+        SimulationTest.check(self, result)
+
+    def test_same_as_single_carrier(self):
+        """One mid-band carrier with TDD gives the same numbers as mrss_sim.py."""
+        for tdd, prep in (("DDDSU", 2), ("DDDDDDDSUU", 4), ("DU", 1)):
+            ours = simulate(replace(QUICK, carriers="mid", cores=20, tdd_mid=tdd, ul_prep=prep))
+            other = mrss_sim.simulate(mrss_sim.Config(
+                cores=20, banks=20, bler=0.0, slots=600, warmup=100, tdd=tdd, ul_prep=prep))
+            for flow in ("5g", "6g", "ul_5g", "ul_6g"):
+                for name, unit in (("mean", "ms"), ("p99", "ms"), ("goodput", "gbps")):
+                    self.assertAlmostEqual(ours[f"{name}_mid_{flow}_{unit}"],
+                                           other[f"{name}_{flow}_{unit}"], msg=(tdd, flow))
+
+    def test_uplink_delay(self):
+        """An uplink block waits for the report and the grant, which follow the pattern.
+
+        In DDDSU, slot 1004 is U and carries the report. The next U slot is 1009, and its
+        result is known 2 slots later: 11 - 4 = 7 slots of 125 us.
+        """
+        site = replace(QUICK, cores=60, tdd_new="DDDSU")
+        result = simulate(site, {("new", 1004): (0, 0, 0, 10)})
+        self.assertEqual(result["mean_new_ul_6g_ms"], 0.875)
+
+    def test_separate_pools_are_independent(self):
+        """With separate pools, a TDD carrier behaves as if it were alone."""
+        both = simulate(replace(TDD, split="11+37"))
+        for name, cores, keys in (("mid", 11, ("mid_5g", "mid_ul_6g")),
+                                  ("new", 37, ("new_6g", "new_ul_6g"))):
+            alone = simulate(replace(TDD, carriers=name, cores=cores))
+            for key in keys:
+                self.assertEqual(both[f"mean_{key}_ms"], alone[f"mean_{key}_ms"])
+        self.check(both)
+
+    def test_long_pieces_block_the_new_band(self):
+        """Mid-band work starts 3 us before new-band work, and long pieces then block it."""
+        site = replace(TDD, cores=40, tdd_mid="DDSUU", tdd_new="DDSUU")
+        self.assertGreater(self.late(simulate(replace(site, piece_us=8.0))), 0.1)
+        self.assertEqual(self.late(simulate(site)), 0)
+
+    def test_reserve_rule(self):
+        """The reserve from README section 11.5 is enough, and one step less is not.
+
+        A core can lose two switches and a running piece, minus the 3 us head start. The new
+        band has more traffic than it can carry, so that full slots are common.
+        """
+        for switch, piece, cores, less in ((0.0, 2.0, 40, 37), (2.0, 2.0, 43, 40),
+                                           (3.0, 4.0, 50, 43), (5.0, 2.0, 54, 50)):
+            blocked = max(1, piece + switch - 3)
+            fit, total = int((32 - blocked - switch) / piece), int(32 / piece)
+            for size, pieces, enough in ((cores, fit, True), (less, fit + 1, False)):
+                result = simulate(replace(TDD, tdd_mid="DDSUU", tdd_new="DDSUU",
+                                          new=1.1, new_ul=1.1, cores=size,
+                                          switch_us=switch, piece_us=piece,
+                                          headroom=1 - pieces / total))
+                self.assertEqual(self.late(result) == 0, enough, (switch, piece, size))
+                self.check(result)
+
+    def test_plan_is_kept(self):
+        """The plan never promises more than the cores can do, also with too much traffic."""
+        full = replace(TDD, headroom=0.0625, mid5=0.6, mid6=0.6, mid5_ul=0.7, new=1.1, new_ul=1.1)
+        for change in ({"cores": 30}, {"cores": 40, "pinned": 25}, {"tdd_mid": "DU"},
+                       {"tdd_mid": "", "cores": 36}, {"tdd_new": "", "cores": 36},
+                       {"tdd_mid": "DDDSU", "tdd_new": "DDSUU", "ul_prep": 4, "cores": 36}):
+            result = simulate(replace(full, **change))
+            self.assertEqual(self.late(result), 0, change)
+            self.check(result)
+
+    def test_three_sectors_with_lte(self):
+        """A site with TDD next to LTE without TDD keeps all rules."""
+        result = simulate(replace(TDD, carriers="mid,new,lte", sectors=3, cores=119,
+                                  headroom=0.0625, time_ms=200))
+        self.assertEqual(self.late(result), 0)
+        for key in KEYS + UL_KEYS:
+            self.assertGreater(result[f"goodput_{key}_gbps"], 0)
+        self.check(result)
+
+    def test_cheaper_downlink(self):
+        """Downlink that costs half the work uses fewer core hours."""
+        normal, cheap = (simulate(replace(TDD, dl_cost=cost)) for cost in (1.0, 0.5))
+        self.assertLess(cheap["core_use"], 0.75 * normal["core_use"])
 
 
 if __name__ == "__main__":

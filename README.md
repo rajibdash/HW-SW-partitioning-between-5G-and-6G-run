@@ -15,7 +15,7 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
 | Run a first calculation | [Section 11](#11-reference-calculation) |
-| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [section 11.4](#114-several-carriers-with-different-slot-lengths) for several |
+| Run the simulators | [Section 11.3](#113-slot-by-slot-simulator) for one carrier, [sections 11.4](#114-several-carriers-with-different-slot-lengths) and [11.5](#115-several-carriers-with-tdd) for several |
 | Check how far the numbers can be trusted | [Section 12](#12-assumptions-and-open-points) |
 | See what the study has found so far | [Section 1.5](#15-findings-so-far) |
 | Look up power, cost or chip data | References A and B |
@@ -122,7 +122,7 @@ flowchart LR
 
 - **Stage 2 is where sharing helps most.** 6G starts with 3 extra cores per site instead of 30.
 - **From stage 3 the new band dominates.** It needs more than three times the cores of the shared carrier, and sharing saves 16% of the site total.
-- **The two carriers could also share their cores.** The table keeps 37 cores per sector for the new carrier. In the [multi-carrier simulator](#114-several-carriers-with-different-slot-lengths), one common pool needs about 43 cores per sector instead of 48 if a core changes its program in 2 µs. At 5 µs, this saving is gone unless some cores are pinned.
+- **The two carriers could also share their cores.** The table keeps 37 cores per sector for the new carrier. In the [multi-carrier simulator](#114-several-carriers-with-different-slot-lengths), one common pool needs about 43 cores per sector instead of 48 if a core changes its program in 2 µs. At 5 µs, this saving is gone unless some cores are pinned. [With TDD](#115-several-carriers-with-tdd) the comparison is 43 to 51 cores at 2 µs, if changing between downlink and uplink also takes 2 µs.
 - **From stage 2 to stage 4 the shared carrier needs no new hardware.** Only the split moves from 5G to 6G.
 
 Core and memory counts come from [section 7](#7-partition-options), at full load and with 10 GFLOPS per core. The CM column is for the shared pool. They are model results, not vendor data.
@@ -166,7 +166,7 @@ These answers come from the calculations and the simulator in this repository. T
 
 | ID | Answer so far | Based on | Still open |
 | :--- | :--- | :--- | :--- |
-| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. With TDD, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
+| **RQ1** | Share the pool when 5G and 6G share a carrier: 11 cores do the work of 10 + 10. Carriers with different slot lengths can share too: about 43 cores do the work of 11 + 37, but only if a core changes its program in about 2 µs. This also holds with TDD. On a single TDD carrier, moving a core must take only about 10 µs if 5G dominates one direction and 6G the other. | Simulators, Cases 1 and 9 | Real 6G cost per block, real switching time |
 | **RQ2** | Keep FFT and decoding in fixed hardware. Keep channel estimation and equalization programmable. | Cases 3 and 4 | Neural receivers |
 | **RQ3** | Slot length barely changes the compute rate. A 500 µs slot needs about four times the memory of a 125 µs slot, which in turn has much less time for fixed steps. | Case 2 | The 6G numerology is not standardized |
 | **RQ4** | Give each RAT its own memory banks and change the split only in the buffer half that is about to be filled. | Sections 7.4 and 8 | Bus and memory contention inside a slot |
@@ -493,7 +493,7 @@ Rules for a pool that serves carriers with different slot lengths:
 3. **Keep tasks of one RAT on the same cores** where possible, to avoid reloading program memory.
 4. **Turn off** cores that no RAT needs. At 10% load, NR FR1 needs only 1 of its 10 cores.
 
-[Section 11.4](#114-several-carriers-with-different-slot-lengths) tests the first three rules. Pieces of 2 to 4 µs work well, and pinning is useful when a switch takes about 5 µs.
+[Section 11.4](#114-several-carriers-with-different-slot-lengths) tests the first three rules. Pieces of 2 to 4 µs work well, and pinning is useful when a switch takes about 5 µs. With TDD, use 2 µs pieces and the larger reserve from [section 11.5](#115-several-carriers-with-tdd).
 
 ### 7.4 Common memory (CM) distribution
 
@@ -806,7 +806,7 @@ The script in section 11.2 passed 200,000 random input combinations for fixed si
 
 ### 8.10 Complex conditions
 
-The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 and 11.4) covers them.
+The basic rule in section 8.6 is not enough in a live cell. These conditions also have to be handled. The last column shows whether the script in section 11.2 or a simulator (sections 11.3 to 11.5) covers them.
 
 **Radio resources**
 
@@ -851,7 +851,7 @@ The basic rule in section 8.6 is not enough in a live cell. These conditions als
 | **Fairness over time** | A fair slot does not mean a fair second | Track a running balance and adjust the 6G weight | No |
 | **Gaming** | A scheduler can ask for more than it needs | Compare requests with actual use and lower the trusted demand | No |
 
-**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Next, combine several carriers with TDD, then add uplink power, and finally beams and neighbor cells.
+**Suggested order for simulation:** the simulators already cover HARQ, separate cost per RAT, TDD, uplink and several carriers. Several carriers can also be combined with TDD. Next, add uplink power, then beams and neighbor cells.
 
 ### 8.11 How RRM is shared between the 5G and 6G schedulers
 
@@ -1018,6 +1018,7 @@ The main difference: version 3 calls the two parts of stage 3 concurrent but add
 | **E8** | DSP core and CM bank counts, with the arbitrator from section 8 | RQ1, RQ4 |
 | **E9** | TDD patterns and uplink load, with equal and opposite traffic | RQ1 |
 | **E10** | Separate and shared pools for carriers with different slot lengths | RQ1, RQ3 |
+| **E11** | As E10, with TDD patterns on each carrier | RQ1, RQ3 |
 
 ### 9.7 Tools
 
@@ -1066,7 +1067,8 @@ S6 is overloaded at 90% new traffic because retransmissions and fixed signals al
 | **E7** Exchange delay | Fixed at two slots. Change `GRANT_DELAY` in the code to test others | Case 7 |
 | **E8** Core and bank counts | Ready | `--experiment pool`, `--cores`, `--banks` |
 | **E9** TDD and uplink | Ready | `--experiment tdd`, `uplink`, `tdd-share`, `tdd-switch` |
-| **E10** Several carriers | Ready, one direction | `sim/multi_carrier.py --experiment all` |
+| **E10** Several carriers | Ready | `sim/multi_carrier.py --experiment pool`, `piece`, `switch`, `pinned`, `site` |
+| **E11** Several carriers with TDD | Ready | `sim/multi_carrier.py --experiment tdd`, `tdd-pattern`, `tdd-switch`, `tdd-load`, `tdd-site` |
 
 ### 9.10 Calibration and validation
 
@@ -1358,7 +1360,7 @@ python3 sim/mrss_sim.py --load6 0.6 --cost6 1.5     # change settings
 python3 sim/mrss_sim.py --tdd DDDSU --ul6 0.3       # downlink and uplink slots
 python3 sim/mrss_sim.py --experiment all            # all tables below, about 2 minutes
 python3 sim/mrss_sim.py --experiment cost --csv out.csv
-python3 -m unittest discover -s sim                 # 49 tests, about 30 s
+python3 -m unittest discover -s sim                 # 59 tests, about a minute
 ```
 
 **What happens in each slot**
@@ -1556,7 +1558,7 @@ python3 sim/multi_carrier.py                             # mid-band and new 6G b
 python3 sim/multi_carrier.py --cores 40 --piece_us 4     # change settings
 python3 sim/multi_carrier.py --split 11+37               # a separate pool per carrier
 python3 sim/multi_carrier.py --carriers mid,new,lte --sectors 3 --cores 115
-python3 sim/multi_carrier.py --experiment all            # all tables below, about 2 minutes
+python3 sim/multi_carrier.py --experiment all            # all tables of 11.4 and 11.5, about 6 minutes
 ```
 
 **Carriers**
@@ -1674,7 +1676,128 @@ Average of three runs with 2 seconds of traffic each (1 second for the three-sec
 - **Short pieces need a smaller reserve.** With 2 µs per switch, a core finishes three of four 8 µs pieces in a 32 µs window, but only one of two 16 µs pieces.
 - **The reserve can be calculated.** Take the pieces that fit in the shortest window after one switch. For 4 µs pieces and 2 µs per switch, 7 of 8 fit, so the reserve is 12.5%. Without it, 25% of the new-band slots are late.
 
-**Limits:** one direction and no TDD. All slots start at the same time in all carriers and sectors. The work can be cut anywhere and spread over any number of cores, and every piece takes exactly its planned time. CM, bus load and the fixed steps before and after the DSP work are not included, so more cores may be needed in practice. The rest is as in section 11.3.
+**Limits:** these results use one direction. [Section 11.5](#115-several-carriers-with-tdd) adds TDD. All slots start at the same time in all carriers and sectors. The work can be cut anywhere and spread over any number of cores, and every piece takes exactly its planned time. CM, bus load and the fixed steps before and after the DSP work are not included, so more cores may be needed in practice. The rest is as in section 11.3.
+
+### 11.5 Several carriers with TDD
+
+The simulator from section 11.4 also gives each carrier its own TDD pattern, in its own slot length. The rules for grants, buffer reports and feedback are those of section 11.3. LTE stays without TDD.
+
+```bash
+python3 sim/multi_carrier.py --tdd_mid DDDDDDDSUU --tdd_new DDDSU --piece_us 2 --headroom 0.0625
+python3 sim/multi_carrier.py --experiment tdd-switch     # one of the tables below
+```
+
+**Downlink and uplink use the cores at different times**
+
+| Slot | When the DSP work is done | Reason |
+| :--- | :--- | :--- |
+| Downlink (D, S) | In the last 25.6% of the slot before | The signal must be ready when the slot starts |
+| Uplink (U) | In the first 25.6% of the slot after | The signal must first be received |
+
+On mid-band, downlink work therefore starts 128 µs before the slot. This is 3 µs before the point where a new-band slot may end and its uplink work arrives:
+
+```mermaid
+flowchart LR
+    A["Mid-band downlink work starts<br/>on all free cores"] -->|3 µs later| B["New-band work arrives<br/>32 µs until its deadline"]
+    B --> C["Wait until the<br/>running piece ends"]
+    C --> D["Change the program<br/>if needed"]
+    D --> E["The time that is left<br/>for new-band work"]
+```
+
+**More settings**
+
+| Setting | Default | Meaning |
+| :--- | ---: | :--- |
+| `--tdd_mid`, `--tdd_new` | – | Pattern of each carrier, empty for one direction |
+| `--mid5_ul`, `--mid6_ul`, `--new_ul` | 0.4 / 0.4 / 0.8 | Uplink traffic as a share of the uplink slots |
+| `--ul_prep` | 2 | Slots a device needs between the grant and sending, in slots of its carrier |
+| `--dl_cost` | 1.0 | DSP work of a downlink block, relative to uplink |
+| `--dir_switch` | 0 | 1 if a core also loses time when it changes between downlink and uplink |
+
+**Results**
+
+Average of three runs, as in section 11.4. Latency is the 99th percentile, for the slower RAT if both use the carrier. All tables after the first use DDDDDDDSUU on mid-band, DDDSU on the new band and pieces of 2 µs.
+
+*TDD patterns, 40 shared cores, no switching time and no reserve*
+
+| Mid-band pattern | New-band pattern | Longest piece | Mid-band DL | Mid-band UL | New band DL | New band UL | Late slots |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DDDSU | DDDSU | 4 µs | 9.3 ms | 28.8 ms | 2.0 ms | 5.0 ms | 0 |
+| DDDDDDDSUU | DDDSU | 4 µs | 9.8 ms | 32.0 ms | 2.0 ms | 5.8 ms | 1.8% |
+| DDSUU | DDSUU | 4 µs | 11.8 ms | 19.2 ms | 2.5 ms | 28.1 ms | 12.5% |
+| DDDSU | DDDSU | 2 µs | 9.3 ms | 28.8 ms | 2.0 ms | 5.0 ms | 0 |
+| DDDDDDDSUU | DDDSU | 2 µs | 9.8 ms | 32.0 ms | 2.0 ms | 5.0 ms | 0 |
+| DDSUU | DDSUU | 2 µs | 11.8 ms | 19.2 ms | 2.5 ms | 3.2 ms | 0 |
+
+*Separate or shared pool, no switching time. Shared pools have a reserve of 6.25%*
+
+| Pool | Cores | Mid-band DL | Mid-band UL | New band DL | New band UL | Late slots |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate, 11 + 37 | 48 | 9.8 ms | 32.0 ms | 2.0 ms | 5.0 ms | 0 |
+| Shared | 48 | 9.8 ms | 32.0 ms | 2.0 ms | 5.0 ms | 0 |
+| Shared | 43 | 9.8 ms | 32.0 ms | 2.0 ms | 5.0 ms | 0 |
+| Shared | 40 | 9.8 ms | 32.0 ms | 2.0 ms | 5.0 ms | 0 |
+| Shared | 36 | 9.8 ms | 32.0 ms | 4.0 ms | 12.4 ms | 0 |
+| Shared | 32 | 9.8 ms | 32.0 ms | **Overload** | **Overload** | 0 |
+
+*Switching time*
+
+| Pool | Cores | Pinned | Time per switch | DL to UL counts | Reserve | New band DL | New band UL | Late slots |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate, 11 + 37 | 48 | 0 | 2 µs | no | 0% | 2.0 ms | 5.0 ms | 0 |
+| Separate, 11 + 37 | 48 | 0 | 2 µs | yes | 0% | **Overload** | **Overload** | 100% |
+| Separate, 11 + 40 | 51 | 0 | 2 µs | yes | 6.25% | 2.0 ms | 5.0 ms | 0 |
+| Shared | 43 | 0 | 2 µs | yes | 12.5% | 2.0 ms | 5.0 ms | 0 |
+| Separate, 12 + 46 | 58 | 0 | 5 µs | yes | 18.75% | 2.0 ms | 5.0 ms | 0 |
+| Shared | 50 | 0 | 5 µs | yes | 25% | 1.9 ms | 40.7 ms | 12.4% |
+| Shared | 54 | 0 | 5 µs | yes | 31.25% | 2.0 ms | 5.0 ms | 0 |
+| Shared | 50 | 25 | 5 µs | yes | 25% | 2.0 ms | 5.0 ms | 0 |
+
+*Equal traffic (40% per RAT and direction) or opposite traffic (72% 5G and 8% 6G in downlink, the reverse in uplink), 2 µs per switch*
+
+| Mid-band traffic | Pool | 5G DL | 6G DL | 5G UL | 6G UL | Late slots |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Equal | Separate, 11 + 40 | 9.8 ms | 9.8 ms | 32.0 ms | 27.3 ms | 0 |
+| Equal | Shared, 43 | 9.8 ms | 9.8 ms | 32.0 ms | 27.3 ms | 0 |
+| Opposite | Separate, 11 + 40 | 10.5 ms | 8.0 ms | 15.0 ms | 24.2 ms | 0 |
+| Opposite | Shared, 43 | 10.5 ms | 8.0 ms | 15.0 ms | 24.2 ms | 0 |
+
+*Three sectors with TDD, and LTE without*
+
+| Pool | Cores | LTE | Mid-band DL | Mid-band UL | New band DL | New band UL | Late slots |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate, 29 + 111 + 2 | 142 | 9.0 ms | 10.7 ms | 28.5 ms | 2.0 ms | 5.8 ms | 0 |
+| Shared | 142 | 9.0 ms | 10.7 ms | 28.5 ms | 2.0 ms | 5.8 ms | 0 |
+| Shared | 125 | 9.0 ms | 10.7 ms | 28.5 ms | 2.0 ms | 5.8 ms | 0 |
+| Shared | 119 | 9.0 ms | 10.7 ms | 28.5 ms | 2.0 ms | 5.8 ms | 0 |
+| Shared | 110 | 9.0 ms | 10.7 ms | 28.5 ms | 3.2 ms | 8.6 ms | 0 |
+
+**How large the reserve must be.** Count the pieces that a core can still finish in the 32 µs window:
+
+- **Time lost to running work:** one piece plus one switch, minus the head start of 3 µs. With the piece lengths used here, count at least 1 µs.
+- **Time lost to the new work:** one more switch.
+
+For pieces of 2 µs and 2 µs per switch, this leaves 32 − 1 − 2 = 29 µs. 14 of 16 pieces fit, so the reserve is 12.5%. The rule was tested with 11 combinations of piece length and switching time and 6 pairs of patterns, at full load. No slot was late with this reserve. With one piece less in reserve, slots were late in every combination, for at least three of the six pairs.
+
+Cores per sector from this rule, for pieces of 2 µs, if a change between downlink and uplink also costs time:
+
+| Time per switch | Shared, one direction | Shared, TDD | Separate, TDD |
+| ---: | ---: | ---: | ---: |
+| 0 µs | 37 | 40 | 48 |
+| 2 µs | 40 | 43 | 51 |
+| 5 µs | 46 | 54 | 58 |
+| 10 µs | 54 | 99 | 68 |
+
+**What this shows**
+
+- **The shared pool still works with TDD.** With a switch of 2 µs, 43 shared cores do the work of 51 separate cores. If a change between downlink and uplink costs nothing, separate pools need 48.
+- **TDD makes switching about twice as expensive.** Two switches can fall into the same short window. At 5 µs the shared pool needs 54 cores instead of 46, and at 10 µs about 99, more than separate pools.
+- **Pinning helps here too.** At 5 µs per switch, 50 cores are enough if 25 of them are pinned to the new band.
+- **Do not test only one pattern.** With DDDSU on both carriers and pieces of 4 µs, no slot is late even without a reserve, because the critical moments happen not to meet. With DDSUU on both, 12.5% of the new-band uplink slots are late.
+- **Opposite traffic is no extra problem.** In section 11.3 it made core moves expensive. Here the reserve already allows for a switch in every window.
+- **Separate pools are not free of switching.** If downlink and uplink use different programs, the new band alone needs 40 cores instead of 37 at 2 µs per switch.
+
+**Limits:** the patterns of all carriers and sectors start at the same time, and LTE has one direction. Downlink work covers the whole grant, even if less data is sent. Downlink and uplink blocks cost the same by default. The head start of 3 µs follows from the 25.6% window, so other windows need a new calculation. The other limits are as in section 11.4.
 
 ## 12. Assumptions and open points
 
@@ -1958,7 +2081,7 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | [mrss-arbitrator-design.svg](./mrss-arbitrator-design.svg) | Diagram of the arbitrator design |
 | [rrm-sharing-5g-6g.svg](./rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
-| [sim/multi_carrier.py](./sim/multi_carrier.py) | Simulator for several carriers with different slot lengths |
+| [sim/multi_carrier.py](./sim/multi_carrier.py) | Simulator for several carriers with different slot lengths, with or without TDD |
 | [sim/test_mrss_sim.py](./sim/test_mrss_sim.py), [sim/test_multi_carrier.py](./sim/test_multi_carrier.py) | Tests for the simulators |
 | [tools/build_pdf.py](./tools/build_pdf.py) | Builds the PDF from this README |
 

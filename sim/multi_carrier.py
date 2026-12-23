@@ -3,14 +3,15 @@
 
 mrss_sim.py follows one carrier and counts whole cores per slot. This module adds the
 question of time: a 125 us slot and a 500 us slot need the same cores at different moments.
-It follows every piece of DSP work in microseconds and reuses the arbitrator, the queues
-and HARQ from mrss_sim.py. One direction only, without TDD.
-Needs only standard Python (3.9 or later). See README.md, section 11.4.
+It follows every piece of DSP work in microseconds and reuses the arbitrator, the queues,
+HARQ and the TDD rules from mrss_sim.py. Each carrier can have its own TDD pattern.
+Needs only standard Python (3.9 or later). See README.md, sections 11.4 and 11.5.
 
   python3 sim/multi_carrier.py                               # mid-band and new 6G band
   python3 sim/multi_carrier.py --cores 40 --piece_us 16      # change settings
   python3 sim/multi_carrier.py --carriers mid,new,lte --sectors 3 --cores 130
   python3 sim/multi_carrier.py --split 11+37                 # a separate pool per carrier
+  python3 sim/multi_carrier.py --tdd_mid DDDSU --tdd_new DDDSU   # downlink and uplink
   python3 sim/multi_carrier.py --experiment all              # all experiments
 
 Author: Rajib Dash
@@ -26,8 +27,9 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, fields, replace
 from types import SimpleNamespace
 
-from mrss_sim import (CARRIER_RB, CORES_PER_RB, FEEDBACK_DELAY, GRANT_DELAY, INFO_BITS_PER_RB,
-                      WINDOW_US, Flow, Slot, arbitrate, percentile)
+from mrss_sim import (CARRIER_RB, CORES_PER_RB, FEEDBACK_DELAY, INFO_BITS_PER_RB, SPECIAL_DL,
+                      WINDOW_US, Config, Flow, arbitrate, frame, percentile)
+from mrss_sim import _largest as largest
 
 TICK_US = 125                                  # shortest slot, all others are multiples of it
 WINDOW_SHARE = 32 / 125                        # part of a slot in which its DSP work must be done
@@ -85,6 +87,14 @@ class Site:
     mid6: float = 0.4          # load of 6G on the shared mid-band carrier
     new: float = 0.8           # load of the new 6G carrier
     lte: float = 0.4           # load of the LTE carrier
+    tdd_mid: str = ""          # slot pattern of mid-band such as DDDSU, empty for one direction
+    tdd_new: str = ""          # slot pattern of the new band, in its own shorter slots
+    mid5_ul: float = 0.4       # uplink loads, as a share of the uplink slots. With a pattern,
+    mid6_ul: float = 0.4       # the loads above are shares of the downlink
+    new_ul: float = 0.8
+    ul_prep: int = 2           # slots a device needs between the grant and sending
+    dl_cost: float = 1.0       # DSP work of a downlink block, relative to uplink
+    dir_switch: int = 0        # 1: a core also loses switch_us between downlink and uplink
     burst: float = 40          # mean size of one arrival, in resource blocks
     bler: float = 0.1          # error rate of the first transmission
     harq_gain: float = 0.1     # error rate multiplier for each retransmission
@@ -95,8 +105,48 @@ class Site:
     seed: int = 1
 
     def loads(self, name):
-        """Load of the two RAT places of a carrier type."""
-        return {"mid": (self.mid5, self.mid6), "new": (0.0, self.new), "lte": (self.lte, 0.0)}[name]
+        """Loads of a carrier type: the two RAT places, then the same for uplink."""
+        return {"mid": (self.mid5, self.mid6, self.mid5_ul, self.mid6_ul),
+                "new": (0.0, self.new, 0.0, self.new_ul), "lte": (self.lte, 0.0, 0.0, 0.0)}[name]
+
+    def tdd(self, name):
+        """TDD pattern of a carrier type. LTE uses separate frequencies and has none."""
+        return {"mid": self.tdd_mid, "new": self.tdd_new, "lte": ""}[name]
+
+
+class Frame:
+    """Slot types and DSP time windows of one carrier.
+
+    Why: with TDD, the DSP work of a slot has a different place in time. Downlink signals must
+    be ready before the slot starts. Uplink signals can only be processed after they have been
+    received. A carrier without a pattern has one direction and is treated like uplink.
+    How: frame() of mrss_sim.py gives the slot types and says when each slot is decided. Here
+    only the size of the carrier is adapted and the time windows are added.
+    """
+
+    def __init__(self, site, name):
+        """Read the pattern of a carrier type."""
+        self.radio, self.tdd = CARRIERS[name], site.tdd(name)
+        slots, self.plan = frame(Config(tdd=self.tdd, ul_prep=site.ul_prep, dl_cost=site.dl_cost))
+        rb = self.radio.rb
+        self.slots = [replace(t, carrier=rb if t.carrier == CARRIER_RB else int(rb * SPECIAL_DL))
+                      for t in slots]
+        self.length_us = len(slots) * self.radio.slot_us
+
+    def kind(self, slot):
+        """Direction and size of a slot. The pattern repeats."""
+        return self.slots[slot % len(self.slots)]
+
+    def before(self, slot):
+        """True if the DSP work comes before the slot, which is the case for downlink."""
+        return bool(self.tdd) and not self.kind(slot).uplink
+
+    def window(self, slot):
+        """Start and deadline of the DSP work of a slot, in microseconds."""
+        c = self.radio
+        if self.before(slot):
+            return slot * c.slot_us - c.window_us, slot * c.slot_us
+        return (slot + 1) * c.slot_us, (slot + 1) * c.slot_us + c.window_us
 
 
 class Job:
@@ -109,9 +159,13 @@ class Job:
     __slots__ = ("deadline", "program", "carrier", "waiting", "running", "late")
 
     def __init__(self, deadline, program, carrier, pieces):
-        """Create a job. program says which code a core needs, for example ("mid", "5G")."""
+        """Create a job. program says which code a core needs: carrier, RAT and direction."""
         self.deadline, self.program, self.carrier = deadline, program, carrier
         self.waiting, self.running, self.late = pieces, 0, False
+
+    def missed(self):
+        """True if the work was not finished. Valid after the deadline."""
+        return bool(self.late or self.waiting or self.running)
 
 
 class Pool:
@@ -229,56 +283,60 @@ class Planner:
     in this time. This is checked for every period around a new job. Each carrier has a
     guaranteed number of pieces per slot. Slots that are not decided yet count with this
     guarantee, slots that are decided count with their real size. A carrier that decides
-    later can therefore use what the others left free.
+    later can therefore use what the others left free. With TDD, the periods and guarantees
+    follow the slot types, and the plan repeats when all patterns start again together.
     """
 
     def __init__(self, site, names, groups):
         """Prepare the periods for each carrier, then find the guarantees."""
         self.site, self.names = site, names
         self.groups = groups
+        self.frames = {n: Frame(site, n) for n in names}
         self.short = min(names, key=lambda n: CARRIERS[n].slot_us)
         self.planned = {}                      # (carrier, sector, slot) -> pieces
-        self.cycle = max(CARRIERS[n].slot_us for n in names)
-        self.periods = {(n, k): self._periods(n, k * CARRIERS[n].slot_us) for n in names
+        self.reach = max(CARRIERS[n].slot_us for n in names)     # how far periods look around
+        self.cycle = math.lcm(*(f.length_us for f in self.frames.values()))
+        self.periods = {(n, k): self._periods(n, k) for n in names
                         for k in range(self.cycle // CARRIERS[n].slot_us)}
         # The largest equal share of a full slot that all carriers can have at the same time
-        self.guarantee = {n: 0 for n in names}
-        for percent in range(100, 0, -1):
-            self.guarantee = {n: self.pieces(n, CARRIERS[n].rb * percent / 100) for n in names}
-            if all(self.budget(n, 0, k) >= self.guarantee[n] for n, k in self.periods):
-                break
+        self.guarantee = {}
+        self._share_fits(largest(100, self._share_fits))
         for n in names:
-            if self.guarantee[n] < sum(self.pieces(n, b) for b in CARRIERS[n].fixed):
-                raise ValueError("fixed signals do not fit the DSP pool")
+            for kind, pieces in self.guarantee[n].items():
+                if pieces < sum(self.pieces(n, b, kind) for b in CARRIERS[n].fixed):
+                    raise ValueError("fixed signals do not fit the DSP pool")
 
-    def pieces(self, name, blocks):
-        """Pieces of work for a number of blocks."""
-        return math.ceil(blocks * WORK_US * CARRIERS[name].cost / self.site.piece_us - 1e-9)
+    def _share_fits(self, percent):
+        """Set the guarantees to a percentage of full slots, and test whether all slots fit."""
+        self.guarantee = {n: {t: self.pieces(n, t.carrier * percent / 100, t) for t in f.slots}
+                          for n, f in self.frames.items()}
+        return all(self.budget(n, 0, k) >= self.guarantee[n][self.frames[n].kind(k)]
+                   for n, k in self.periods)
 
-    def _periods(self, name, start):
-        """Periods that limit the job of a slot which starts at the given time.
+    def pieces(self, name, blocks, kind):
+        """Pieces of work for a number of blocks in a slot of the given type."""
+        return math.ceil(blocks * WORK_US * CARRIERS[name].cost * kind.core / self.site.piece_us
+                         - 1e-9)
+
+    def _periods(self, name, slot):
+        """Periods that limit the job of a slot.
 
         Each period begins with the release of a job and ends with a deadline, and contains
         the whole new job. Returns a list of (pieces that fit, jobs inside), where a job is
-        (carrier, slots relative to the carrier's slot at the start time).
+        (carrier, slot number relative to the other carrier's slot at the same time).
         """
-        def near(others):
-            """Jobs around the new one: (release, deadline, carrier, relative slot)."""
-            for other in others:
-                c = CARRIERS[other]
-                first = start // c.slot_us
-                for k in range(-2, 2 * self.cycle // c.slot_us + 2):
-                    release = (first + k + 1) * c.slot_us
-                    yield release, release + c.window_us, other, k
-
-        own = CARRIERS[name]
-        begin, end = start + own.slot_us, start + own.slot_us + own.window_us
+        begin, end = self.frames[name].window(slot)
         # Pinned cores come first in the list and are counted in budget()
         cores, served = next(g for g in reversed(self.groups) if name in g[1])
-        jobs = list(near(served))
+        jobs = []                              # (release, deadline, carrier, relative slot)
+        for other in served:
+            length = CARRIERS[other].slot_us
+            first, around = slot * CARRIERS[name].slot_us // length, self.reach // length + 3
+            jobs += [(*self.frames[other].window(first + k), other, k)
+                     for k in range(-around, 2 * around)]
         result = []
-        for a in {j[0] for j in jobs if begin - self.cycle < j[0] <= begin}:
-            for b in {j[1] for j in jobs if end <= j[1] < end + self.cycle}:
+        for a in {j[0] for j in jobs if begin - self.reach < j[0] <= begin}:
+            for b in {j[1] for j in jobs if end <= j[1] < end + self.reach}:
                 inside = [(n, k) for r, d, n, k in jobs if r >= a and d <= b]
                 result.append((int(self._room(cores, b - a) * (1 - self.site.headroom) + 1e-9),
                                inside))
@@ -292,10 +350,13 @@ class Planner:
         """Pieces that a carrier may use in this slot, after all others got their part.
 
         Pinned cores do the work of the short slots first. Only the rest of this work needs
-        the common cores. Pinned cores that are idle do not help the other carriers.
+        the common cores. Pinned cores that are idle do not help the other carriers. They
+        need the headroom only if they lose time between downlink and uplink.
         """
         c = CARRIERS[name]
         pinned = self._room(self.site.pinned, CARRIERS[self.short].window_us)
+        if self.site.dir_switch and self.frames[self.short].tdd:
+            pinned = int(pinned * (1 - self.site.headroom) + 1e-9)
         needs = {}                             # (carrier, relative slot) -> common pieces
         own_pinned = 0                         # pinned pieces left for the slot itself
 
@@ -303,7 +364,8 @@ class Planner:
             """Pieces that all sectors need from the common cores in one slot of a carrier."""
             nonlocal own_pinned
             number = slot * c.slot_us // CARRIERS[other].slot_us + k
-            work = sum(self.planned.get((other, s, number), self.guarantee[other])
+            unknown = self.guarantee[other][self.frames[other].kind(number)]
+            work = sum(self.planned.get((other, s, number), unknown)
                        for s in range(self.site.sectors)
                        if (other, s, number) != (name, sector, slot))
             free = pinned if other == self.short else 0
@@ -322,24 +384,144 @@ class Planner:
 
 
 class Cell:
-    """One carrier in one sector: its flows, its grants and its blocks in the air."""
+    """One carrier in one sector: its flows, its grants and its blocks in the air.
 
-    def __init__(self, site, name, sector):
-        """Create the two flows of a carrier. An unused place gets a flow without traffic."""
-        self.name, self.sector, self.radio = name, sector, CARRIERS[name]
-        # Flow counts load as a share of the mid-band carrier
-        self.flows = [Flow(load * self.radio.rb / CARRIER_RB) for load in site.loads(name)]
+    The methods are the steps of a slot, in the same order as in mrss_sim.py.
+    """
+
+    def __init__(self, site, name, sector, planner, pool):
+        """Create the flows of a carrier: two RAT places, and two more for uplink with TDD.
+
+        An unused place gets a flow without traffic. The first slots come too early for a
+        decision and only carry the fixed signals.
+        """
+        self.site, self.name, self.sector = site, name, sector
+        self.planner, self.pool = planner, pool
+        self.radio, self.frame = CARRIERS[name], planner.frames[name]
+        slots, plan = self.frame.slots, self.frame.plan
+        # Traffic is a share of the blocks that its direction has in an average slot.
+        # Flow counts the load as a share of the mid-band carrier.
+        share = [sum(t.carrier for t in slots if t.uplink == up) / len(slots) / CARRIER_RB
+                 for up in (False, True)]
+        self.flows = [Flow(load * share[i // 2]) for i, load in enumerate(site.loads(name))]
+        if not self.frame.tdd:
+            del self.flows[2:]
         # In sector 0, mid-band uses the same random traffic as mrss_sim.py
         tag = "" if (name, sector) == ("mid", 0) else f"{name}-{sector}-"
-        self.traffic = [random.Random(f"{site.seed}-{tag}traffic-{r}") for r in ("5G", "6G")]
+        self.traffic = [random.Random(f"{site.seed}-{tag}traffic-{r}")
+                        for r in ("5G", "6G", "5G-UL", "6G-UL")]
         self.channel = random.Random(f"{site.seed}-{tag}channel")
-        self.grants = {s: list(self.radio.fixed) for s in range(GRANT_DELAY)}
-        self.in_air = {}
         # What arbitrate() needs: the policy and a test whether a split fits
         self.policy = SimpleNamespace(fixed5=self.radio.fixed[0], fixed6=self.radio.fixed[1],
                                       weight6=self.radio.weight6)
-        self.slot_type = Slot(carrier=self.radio.rb)
-        self.slots = 0
+        self.in_air = {}                       # slot of the feedback -> (flow, block, job, sent in)
+        self.done = {}                         # slot after the work -> (flow, job)
+        self.ready = {}                        # downlink slot -> jobs that prepare it
+        self.counted = [0, 0]                  # counted slots per direction
+        self.grants = {}
+        decided = {i + lead for i in range(2 * len(plan)) for lead in plan[i % len(plan)]}
+        for slot in range(max(map(max, filter(None, plan)))):
+            if slot not in decided:
+                self._grant(slot, list(self.radio.fixed))
+
+    def feedback(self, slot, counted):
+        """Step 1: read HARQ results, and the buffer reports of an uplink slot."""
+        for f, block, job, sent_in in self.in_air.pop(slot, ()):
+            flow = self.flows[f]
+            error = job.missed() or self.channel.random() < (
+                self.site.bler * self.site.harq_gain ** (block.tx - 1))
+            if error and block.tx < self.site.max_tx:
+                flow.retx.append(block)
+            elif error:
+                flow.lost += block.rb
+            else:
+                flow.delivered += block.rb
+                flow.stat["delivered"] += block.rb * counted
+                if counted:
+                    for arrived, n in block.parts:
+                        # The data is decoded here, even if the feedback comes later
+                        delay = sent_in + FEEDBACK_DELAY - arrived
+                        flow.latency[delay] = flow.latency.get(delay, 0) + n
+        for f, job in self.done.pop(slot, ()):
+            self.flows[f].stat["late"] += job.missed() * counted
+        if slot and self.frame.kind(slot - 1).uplink:
+            for flow in self.flows[2:]:
+                flow.known = flow.queued
+
+    def arrive(self, slot, counted, arrivals):
+        """Step 2: add new traffic, random or from the given arrivals."""
+        for f, flow in enumerate(self.flows):
+            if arrivals is None:
+                if flow.load:
+                    flow.arrive(slot, self.traffic[f], self.site.burst, counted)
+            elif sum(arrivals.get((self.name, slot), ())[f:f + 1]):
+                flow.add(slot, arrivals[self.name, slot][f], counted)
+
+    def send(self, slot, counted):
+        """Step 3: send the slot with the split that was decided earlier.
+
+        The DSP work of downlink was already done before the slot. Uplink work is given to
+        the pool here, and starts when the slot has been received.
+        """
+        rb, kind, before = self.grants.pop(slot), self.frame.kind(slot), self.frame.before(slot)
+        jobs = self.ready.pop(slot, {})
+        known_at = slot + FEEDBACK_DELAY
+        while before and not self.frame.kind(known_at - 1).uplink:
+            known_at += 1                      # the device reports in the next uplink slot
+        self.counted[kind.uplink] += counted
+        for r in (0, 1):
+            f = 2 * kind.uplink + r
+            sent = self.flows[f].send(rb[r] - self.radio.fixed[r], self.site.tb_rb)
+            blocks = sum(b.rb for b in sent) + self.radio.fixed[r]
+            if not blocks:
+                continue
+            job = jobs[r] if before else self._work(slot, r, blocks)
+            self.done.setdefault(slot + FEEDBACK_DELAY, []).append((f, job))
+            for block in sent:
+                block.tx += 1
+                self.in_air.setdefault(known_at, []).append((f, block, job, slot))
+
+    def decide(self, slot):
+        """Step 4: decide later slots from the demand that is known now."""
+        plan = self.frame.plan
+        for ahead in plan[slot % len(plan)]:
+            target, kind = slot + ahead, self.frame.kind(slot + ahead)
+            need, prio = [], []
+            for r in (0, 1):
+                flow = self.flows[2 * kind.uplink + r]
+                # Blocks already granted for earlier slots of the same direction
+                coming = sum(g[r] - self.radio.fixed[r] for t, g in self.grants.items()
+                             if self.frame.kind(t).uplink == kind.uplink)
+                again = flow.retx_rb()
+                waiting = flow.known if kind.uplink else flow.queued
+                need.append(max(0, again + waiting - coming))
+                prio.append(max(0, again - coming))
+            budget = Budget(self, self.planner.budget(self.name, self.sector, target))
+            self._grant(target, arbitrate(need, prio, budget, slot % 2, kind))
+            self.planner.planned[self.name, self.sector, target] = budget.work(
+                self.grants[target], kind)
+        old = slot - 2 * self.planner.reach // self.radio.slot_us - 8
+        self.planner.planned.pop((self.name, self.sector, old), None)     # not needed any more
+
+    def _grant(self, slot, rb):
+        """Store a split. For downlink, also order the DSP work that prepares the slot.
+
+        This work covers the whole grant, because the signals are prepared before the slot.
+        Slot 0 has no time before it, so its work is taken as done.
+        """
+        self.grants[slot] = rb
+        if self.frame.before(slot):
+            self.ready[slot] = {r: self._work(slot, r, rb[r]) for r in (0, 1) if rb[r]}
+
+    def _work(self, slot, r, blocks):
+        """Create the DSP job for the blocks of one RAT and give it to the pool."""
+        kind = self.frame.kind(slot)
+        release, deadline = self.frame.window(slot)
+        program = (self.name, r, kind.uplink and bool(self.site.dir_switch))
+        job = Job(deadline, program, self.name,
+                  self.planner.pieces(self.name, blocks, kind) if release >= 0 else 0)
+        self.pool.add(max(0, release), job)
+        return job
 
 
 class Budget:
@@ -349,17 +531,17 @@ class Budget:
     same arbitrator.
     """
 
-    def __init__(self, cell, planner, pieces):
+    def __init__(self, cell, pieces):
         """pieces is the largest amount of work for this carrier in this slot."""
-        self.cfg, self.cell, self.planner, self.pieces = cell.policy, cell, planner, pieces
+        self.cfg, self.cell, self.pieces = cell.policy, cell, pieces
 
-    def work(self, rb):
+    def work(self, rb, slot):
         """Pieces for a split. Each RAT is rounded up, as a piece serves one RAT only."""
-        return sum(self.planner.pieces(self.cell.name, n) for n in rb)
+        return sum(self.cell.planner.pieces(self.cell.name, n, slot) for n in rb)
 
     def fit(self, rb, slot):
         """True if the split fits the carrier and the budget."""
-        return sum(rb) <= slot.carrier and self.work(rb) <= self.pieces
+        return sum(rb) <= slot.carrier and self.work(rb, slot) <= self.pieces
 
 
 def groups_of(site, names):
@@ -388,10 +570,11 @@ def simulate(site, arrivals=None):
     a tick. The DSP pool works with exact times in between.
     How: at each tick, the pool first finishes its work up to this time. Then each carrier
     whose slot starts here does the same steps as in mrss_sim.py: read HARQ results, add
-    traffic, send, and decide the slot after the next one. The DSP work of a slot starts
-    when the slot has been received completely.
+    traffic, send, and decide later slots. The DSP work of a slot comes before the slot for
+    downlink, and after it for uplink or without a TDD pattern.
 
-    arrivals: optional {(carrier, slot): (blocks, blocks)} that replaces random traffic.
+    arrivals: optional {(carrier, slot): (blocks, blocks)} that replaces random traffic. With a
+    TDD pattern, two more numbers can follow for uplink.
     """
     names = site.carriers.split(",")
     if not names[0] or set(names) - set(CARRIERS) or len(set(names)) != len(names):
@@ -403,7 +586,8 @@ def simulate(site, arrivals=None):
     groups = groups_of(site, names)
     planner = Planner(site, names, groups)
     pool = Pool(groups, site.piece_us, site.switch_us)
-    cells = [Cell(site, name, sector) for name in names for sector in range(site.sectors)]
+    cells = [Cell(site, name, sector, planner, pool)
+             for name in names for sector in range(site.sectors)]
     ticks, start_us = int(site.time_ms * 1000 / TICK_US), site.warmup_ms * 1000
     before = None                              # pool counters at the end of the warm-up
 
@@ -416,67 +600,24 @@ def simulate(site, arrivals=None):
         # The first sector gets the best choice of free capacity, so the order changes
         turn = tick % len(cells)
         for cell in cells[turn:] + cells[:turn]:
-            c = cell.radio
-            if now % c.slot_us:
+            if now % cell.radio.slot_us:
                 continue
-            slot = now // c.slot_us
-            # 1. HARQ results
-            for f, block, job in cell.in_air.pop(slot, ()):
-                flow = cell.flows[f]
-                missed = job.late or job.waiting or job.running
-                error = missed or cell.channel.random() < (
-                    site.bler * site.harq_gain ** (block.tx - 1))
-                if error and block.tx < site.max_tx:
-                    flow.retx.append(block)
-                elif error:
-                    flow.lost += block.rb
-                else:
-                    flow.delivered += block.rb
-                    flow.stat["delivered"] += block.rb * counted
-                    if counted:
-                        for arrived, n in block.parts:
-                            flow.latency[slot - arrived] = flow.latency.get(slot - arrived, 0) + n
-            # The jobs of slot - 2 are finished or given up, so they can be counted now
-            for f, job in cell.in_air.pop(("jobs", slot), ()):
-                cell.flows[f].stat["late"] += bool(job.late or job.waiting or job.running) * counted
-            cell.slots += counted
-            # 2. New traffic
-            for f, flow in enumerate(cell.flows):
-                if arrivals is not None:
-                    n = arrivals.get((cell.name, slot), (0, 0))[f]
-                    if n:
-                        flow.add(slot, n, counted)
-                elif flow.load:
-                    flow.arrive(slot, cell.traffic[f], site.burst, counted)
-            # 3. Send, and give the work to the DSP pool at the end of the slot
-            rb, release = cell.grants.pop(slot), now + c.slot_us
-            for f, flow in enumerate(cell.flows):
-                sent = flow.send(rb[f] - c.fixed[f], site.tb_rb)
-                blocks = sum(b.rb for b in sent) + c.fixed[f]
-                if not blocks:
-                    continue
-                job = Job(release + c.window_us, (cell.name, c.rats[f]), cell.name,
-                          planner.pieces(cell.name, blocks))
-                pool.add(release, job)
-                cell.in_air.setdefault(("jobs", slot + FEEDBACK_DELAY), []).append((f, job))
-                for block in sent:
-                    block.tx += 1
-                    cell.in_air.setdefault(slot + FEEDBACK_DELAY, []).append((f, block, job))
-            # 4. Decide a later slot from the demand known now
-            target = slot + GRANT_DELAY
-            need, prio = [], []
-            for f, flow in enumerate(cell.flows):
-                coming = sum(g[f] - c.fixed[f] for g in cell.grants.values())
-                need.append(max(0, flow.retx_rb() + flow.queued - coming))
-                prio.append(max(0, flow.retx_rb() - coming))
-            budget = Budget(cell, planner, planner.budget(cell.name, cell.sector, target))
-            split = arbitrate(need, prio, budget, slot % 2, cell.slot_type)
-            cell.grants[target] = split
-            planner.planned[cell.name, cell.sector, target] = budget.work(split)
-            planner.planned.pop((cell.name, cell.sector, slot - 2 * planner.cycle // c.slot_us
-                                 - 4), None)     # old entries are not needed any more
+            slot = now // cell.radio.slot_us
+            cell.feedback(slot, counted)
+            cell.arrive(slot, counted, arrivals)
+            cell.send(slot, counted)
+            cell.decide(slot)
     pool.run(ticks * TICK_US)
     return summary(site, cells, pool, groups, before, ticks * TICK_US - start_us)
+
+
+def flows_of(name):
+    """Flows of a carrier type, as (number, name in the results).
+
+    Downlink (or the only direction) is named mid_5g, uplink mid_ul_5g. LTE has no uplink here.
+    """
+    return [(2 * up + r, f"{name}_{'ul_' * up}{rat.lower()}") for up in (0, 1)
+            for r, rat in enumerate(CARRIERS[name].rats) if rat and not (up and name == "lte")]
 
 
 def summary(site, cells, pool, groups, before, time_us):
@@ -487,17 +628,17 @@ def summary(site, cells, pool, groups, before, time_us):
     """
     result = {f.name: getattr(site, f.name) for f in fields(site)}
     for name, radio in CARRIERS.items():
-        for f, rat in enumerate(radio.rats):
-            if rat is None:
-                continue
-            flows = [cell.flows[f] for cell in cells if cell.name == name]
-            slots = sum(cell.slots for cell in cells if cell.name == name)
+        mine = [cell for cell in cells if cell.name == name]
+        for f, key in flows_of(name):
+            flows = [cell.flows[f] for cell in mine if f < len(cell.flows)]
+            slots = sum(cell.counted[f // 2] for cell in mine)
             latency = {}
             for flow in flows:
                 for delay, n in flow.latency.items():
                     latency[delay] = latency.get(delay, 0) + n
             gbps = INFO_BITS_PER_RB * radio.bits / (time_us * 1000)
-            key = f"{name}_{rat.lower()}"
+            in_flight = sum(b.rb for cell in mine for items in cell.in_air.values()
+                            for g, b, *_ in items if g == f)
             result.update({
                 f"offered_{key}_gbps": sum(x.stat["offered"] for x in flows) * gbps,
                 f"goodput_{key}_gbps": sum(x.stat["delivered"] for x in flows) * gbps,
@@ -506,11 +647,8 @@ def summary(site, cells, pool, groups, before, time_us):
                 f"p99_{key}_ms": radio.slot_us / 1000 * percentile(latency, 0.99)
                                  if latency else 0.0,
                 f"late_{key}": sum(x.stat["late"] for x in flows) / max(1, slots),
-                f"balance_{key}": sum(
-                    x.offered - x.delivered - x.lost - x.queued - x.retx_rb() for x in flows)
-                    - sum(b.rb for cell in cells if cell.name == name
-                          for when, items in cell.in_air.items() if not isinstance(when, tuple)
-                          for g, b, _ in items if g == f),
+                f"balance_{key}": sum(x.offered - x.delivered - x.lost - x.queued - x.retx_rb()
+                                      for x in flows) - in_flight,
             })
     cores = sum(count for count, _ in groups)
     result["total_cores"] = cores
@@ -523,11 +661,17 @@ def summary(site, cells, pool, groups, before, time_us):
 # --- Experiments ---------------------------------------------------------------
 
 def experiments(base):
-    """The experiments of README section 11.4, as {name: (title, columns that vary, runs)}."""
-    def pools(sizes, split, site):
-        """The same site with separate pools first, then with shared pools of several sizes."""
-        return [replace(site, split=split)] + [replace(site, cores=n) for n in sizes]
+    """Experiments of README sections 11.4 and 11.5: {name: (title, columns that vary, runs)}."""
+    def pools(sizes, split, site, headroom=0.0):
+        """The same site with separate pools first, then with shared pools of several sizes.
 
+        Only shared pools need headroom here, as separate pools have no other carrier.
+        """
+        return [replace(site, split=split)] + [
+            replace(site, cores=n, headroom=headroom) for n in sizes]
+
+    # Common patterns for 30 kHz and 120 kHz
+    tdd = replace(base, tdd_mid="DDDDDDDSUU", tdd_new="DDDSU", piece_us=2.0)
     full = replace(base, carriers="mid,new,lte", sectors=3, time_ms=base.time_ms / 2)
     return {
         "pool": ("Separate or shared pool for mid-band and the new band, one sector",
@@ -547,6 +691,31 @@ def experiments(base):
                     for c, n in ((50, 0), (44, 0), (44, 15), (44, 25), (44, 30))]),
         "site": ("Three sectors with LTE, mid-band and the new band", ("split", "total_cores"),
                  pools((142, 125, 115, 110, 100), "29+111+2", full)),
+        "tdd-pattern": ("TDD patterns and the length of a piece, without switching time",
+                        ("tdd_mid", "tdd_new", "piece_us", "cores"),
+                        [replace(base, cores=40, piece_us=p, tdd_mid=a, tdd_new=b)
+                         for p in (4.0, 2.0) for a, b in (
+                             ("DDDSU", "DDDSU"), ("DDDDDDDSUU", "DDDSU"), ("DDSUU", "DDSUU"))]),
+        "tdd": ("Separate or shared pool with TDD, one sector", ("split", "total_cores"),
+                pools((48, 43, 40, 36, 32), "11+37", tdd, 0.0625)),
+        "tdd-switch": ("Switching time with TDD",
+                       ("switch_us", "dir_switch", "split", "total_cores", "pinned", "headroom"),
+                       [replace(tdd, switch_us=u, dir_switch=d, split=x, cores=c, pinned=n,
+                                headroom=h) for u, d, x, c, n, h in (
+                           (2.0, 0, "11+37", 48, 0, 0.0), (2.0, 1, "11+37", 48, 0, 0.0),
+                           (2.0, 1, "11+40", 51, 0, 0.0625), (2.0, 1, "", 43, 0, 0.125),
+                           (5.0, 1, "12+46", 58, 0, 0.1875), (5.0, 1, "", 50, 0, 0.25),
+                           (5.0, 1, "", 54, 0, 0.3125), (5.0, 1, "", 50, 25, 0.25))]),
+        "tdd-load": ("Equal and opposite traffic of 5G and 6G, 2 us lost per switch",
+                     ("mid5", "mid6", "mid5_ul", "mid6_ul", "split", "total_cores"),
+                     [replace(tdd, switch_us=2.0, dir_switch=1, split=x, cores=43, headroom=h,
+                              mid5=a, mid6=b, mid5_ul=b, mid6_ul=a)
+                      for a, b in ((0.4, 0.4), (0.72, 0.08))
+                      for x, h in (("11+40", 0.0625), ("", 0.125))]),
+        "tdd-site": ("Three sectors with TDD, and LTE without", ("split", "total_cores"),
+                     pools((142, 125, 119, 110), "29+111+2",
+                           replace(full, tdd_mid=tdd.tdd_mid, tdd_new=tdd.tdd_new, piece_us=2.0),
+                           0.0625)),
     }
 
 
@@ -576,11 +745,13 @@ def print_table(title, keys, rows):
     """Print results as a Markdown table, with columns for the carriers that are used."""
     show = []
     for name in rows[0]["carriers"].split(","):
-        for rat in filter(None, CARRIERS[name].rats):
-            key, label = f"{name}_{rat.lower()}", rat if name == rat.lower() else f"{name} {rat}"
-            show += [(f"p99_{key}_ms", f"{label} p99 ms", ".2f"),
-                     (f"late_{key}", f"{label} late", ".2%")]
-    show += [("core_use", "core use", ".1%"), ("switches_per_ms", "switches/ms", ".0f")]
+        for _, key in flows_of(name):
+            if any(row[f"offered_{key}_gbps"] for row in rows):
+                show.append((f"p99_{key}_ms", key.replace("_", " ") + " p99 ms", ".2f"))
+    for row in rows:
+        row["late"] = max(v for k, v in row.items() if k.startswith("late_"))
+    show += [("late", "late slots", ".2%"), ("core_use", "core use", ".1%"),
+             ("switches_per_ms", "switches/ms", ".0f")]
     print(f"\n{title}\n")
     print("| " + " | ".join([*keys, *(label for _, label, _ in show), "overload"]) + " |")
     print("|" + " ---: |" * (len(keys) + len(show) + 1))
