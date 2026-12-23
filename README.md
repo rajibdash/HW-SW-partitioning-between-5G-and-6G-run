@@ -287,7 +287,7 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | [Specification v3 (Markdown)](./5G_vs_6G_Hardware_Partitioning_Specification-v3.md) · [PDF](./5G_vs_6G_Hardware_Partitioning_Specification-v3.pdf) | Source of the [full specification](#full-specification-v3) in this README |
 | [NVIDIA vs. Huawei AI chips (PDF)](./NVIDIA_vs_Huawei_AI_Chips_Comparison.pdf) | Chip and rack-level comparison of AI accelerators |
 
-Some figures differ between v3 and v4, including the timing budget and some regional costs. This README uses v3. Both versions leave out O-RAN interfaces.
+The two versions break down the timing budget differently: v3 gives a 95.0 µs round trip and v4 gives a 73.2 µs worst case. This README uses v3. Both versions leave out O-RAN interfaces.
 
 ## References
 
