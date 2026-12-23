@@ -12,6 +12,9 @@ It also supports research on **hardware/software (HW/SW) co-design for baseband 
 | See how one site is divided between 5G and 6G | [Section 1.2](#12-hardware-partition-on-a-real-site) |
 | Plan a rollout | [Section 7.5](#75-from-partition-to-real-deployment) |
 | Understand the problem | Sections 1 to 3 |
+| See the complete base station hardware | [Section 6.1](#61-complete-base-station-hardware) |
+| Compare vendor platforms | [Section 6.3](#63-vendor-platforms) |
+| Follow the design steps | [Section 6.4](#64-design-flow) |
 | Set up a simulation | Sections 4 to 9 |
 | Study the MRSS arbitrator | [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) |
 | See worked examples | [Section 10](#10-illustrative-cases) |
@@ -294,6 +297,8 @@ What is **architectural trade-off** here, 6G Hardware vs. Legacy 5G Hardware?
 
 * DU/Baseband partitioning: Running MRSS on new 6G-ready baseband hardware means a single high-capacity compute pool handles both 5G New Radio (NR) and 6G signal processing simultaneously. Today, cloud RAN solution is capable of running both 5G SA and MRSS.
 
+[Section 6.1](#61-complete-base-station-hardware) shows the complete hardware, and [section 6.3](#63-vendor-platforms) the platforms of five vendors.
+
 ### 3.2 Radio unit and RF front end
 
 * Radio Unit (RU) & RF Front-End Sharing: When MRSS runs on new 6G-capable Radio Units (such as FR1 or upper mid-band FR3 hardware), the physical transceiver chain is shared across both radio access technologies.
@@ -411,6 +416,36 @@ Step 13 adds the channel estimates (0.45 MB) and decoded bits (0.12 MB) from [se
 
 ## 6. Hardware platform
 
+This section shows the hardware from three sides: a complete base station that any vendor could build (6.1), the starting values for the models (6.2) and the published platforms of five vendors (6.3). Section 6.4 gives the steps from site requirements to a finished partition.
+
+### 6.1 Complete base station hardware
+
+A 5G base station is called a gNB. The diagram shows one sector of a base station that runs 5G and 6G, from the antennas to the core network. It is a vendor-neutral proposal that uses the sizes calculated in sections 5 and 7.
+
+![Complete base station hardware: two radio units, fronthaul, common memory, DSP pool, decoders, control CPU with the arbitrator, central unit and the 5G and 6G core networks](./docs/images/gnb-hardware.svg)
+
+**The path of one uplink slot**
+
+| Step | Hardware | What happens | 5G and 6G |
+| ---: | :--- | :--- | :--- |
+| 1 | Antennas, amplifiers | Signals of both RATs arrive together on the mid-band carrier | Same hardware |
+| 2 | Radio logic | FFT, then beamforming reduces 64 or 256 ports to 8 streams | Same logic on the mid-band carrier |
+| 3 | Fronthaul | 13 Gbps to the baseband for mid-band, 51 Gbps for the new band | One link per carrier |
+| 4 | Common memory | Samples are written to buffer half A, while half B holds the previous slot | Separate banks |
+| 5 | DSP pool | Channel estimation and equalization | Separate cores, split again in every slot |
+| 6 | FEC accelerators | LDPC decoding. HARQ data stays in external memory | Shared task queue |
+| 7 | Control CPU | The schedulers report demand. The arbitrator sets the split two slots ahead | Own schedulers, one arbitrator |
+| 8 | Upper L2, CU | RLC, then PDCP with deciphering | One instance per RAT |
+| 9 | Core network | User data leaves through the core | 5G core and 6G core |
+
+Downlink uses the same units in the opposite direction, with encoding and precoding instead of decoding and equalization. Step 7 runs in parallel with the others, because it prepares a later slot.
+
+**Where the partition is made:** steps 4 and 5 change in every slot, and step 6 changes with every task. Everything else is either common hardware or fixed when the carrier is set up. [Section 8](#8-mrss-arbitrator-design-for-an-ericsson-type-baseband) describes how.
+
+### 6.2 Topology and starting values
+
+The drawing below shows the long-term platform from the [specification](#reference-a-specification), with edge AI on the same node.
+
 <details>
 <summary>Deployment topology: cell site, far-edge node and regional core</summary>
 
@@ -478,6 +513,52 @@ Use these resources as the starting platform. Values come from the specification
 | **Bus** | PCIe Gen6 x16, ~256 GB/s in both directions together | Transfers between devices |
 | **Fronthaul link** | 400G / 800G optical | Radio data into the node |
 | **Compute power** | 720 W per site for 6G, 450 W for 5G | Total baseband load |
+
+### 6.3 Vendor platforms
+
+**Three platform types**
+
+| Type | Examples | Who can change the partition | Main question to test |
+| :--- | :--- | :--- | :--- |
+| **Purpose-built chip** | Ericsson, Nokia, Huawei | The vendor | Is the pool large enough for 6G by software update? |
+| **GPU server** | NVIDIA | Software developers | Does Layer 1 keep its deadline when edge AI runs on the same GPU? |
+| **Standard server** | Intel with Samsung | Software developers, within the accelerator's limits | How many CPU cores does the 6G carrier need? |
+
+The diagram places the functions from section 6.1 on the platforms of five vendors. It uses public statements only. Dashed boxes mark what the sources do not say, and yellow boxes are proposals of this study.
+
+![Base station platforms of Ericsson, Nokia, Huawei, NVIDIA, and Intel with Samsung, showing which unit runs the radio, fronthaul, Layer 1, Layer 2 and Layer 3 functions](./docs/images/vendor-platforms.svg)
+
+| Vendor | What is published | What it means for the 5G/6G partition |
+| :--- | :--- | :--- |
+| **Ericsson** | RAN Processors 6672 and 6655 use Ericsson's own system-on-chip. The 6672 runs up to six 4G and 5G modes in one unit [[21]](#references) [[22]](#references). 6G baseband can run on the platforms that host 5G baseband [[11]](#references). | Closest to P1, a pool shared in every slot. The split inside the chip is under Ericsson's control |
+| **Nokia** | Layer 1 and Layer 2 run on capacity cards, separate from Layer 3 and transport [[23]](#references). The Levante, Lodos and Ponente cards use the ReefShark chip [[24]](#references). A GPU card for the same module was reported in 2026 [[25]](#references). | Sharing inside one card resembles P1. One card per RAT resembles P3 |
+| **Huawei** | The BBU5900 has main control boards (UMPT) and baseband boards (UBBP), and the radio units are separate [[26]](#references). | As for Nokia: P1 inside a board, P3 with one board per RAT |
+| **NVIDIA** | Layer 1 runs inline on the GPU without fixed-function accelerators. The CPU handles orchestration and host control, and the network card connects the radios [[27]](#references). | P1 or P4. The partition is software, so it can be studied and changed. LDPC decoding uses GPU capacity and no separate block |
+| **Intel, Samsung** | The Xeon 6 SoC combines CPU cores, a vRAN accelerator and Ethernet with time synchronization on one chip [[28]](#references). Samsung runs its vRAN software on it in a commercial network [[29]](#references). | CPU cores can be assigned per RAT, which gives P2, or shared by software, which gives P1 |
+
+The last column is an assessment by this study, not a vendor statement. The sources used here do not say how any of these vendors divides cores and memory between 5G and 6G.
+
+[Reference B](#reference-b-accelerators) compares the accelerator chips of NVIDIA and Huawei in more detail.
+
+### 6.4 Design flow
+
+The flow below leads from a site plan to a hardware partition. Each step names the section or script that supports it.
+
+![Design flow in seven steps: describe the site, calculate the work, choose the platform, place the functions, choose the partition, simulate, then build and measure, with loops back when a check fails](./docs/images/design-flow.svg)
+
+**Example: the shared mid-band carrier of one sector**
+
+| Step | Decision or result |
+| :--- | :--- |
+| 1. Site | One 100 MHz carrier, used by 5G and 6G |
+| 2. Work | 95 GFLOPS at full load, or 10 DSP cores |
+| 3. Platform | A purpose-built baseband with a common DSP pool |
+| 4. Placement | FFT in the radio, equalization on DSPs, LDPC in fixed logic, arbitrator in software |
+| 5. Partition | P1, with 11 cores and 24 banks of common memory |
+| 6. Simulation | Performs like two separate pools of 10 cores if moving a core costs up to 50 µs |
+| 7. Measurement | Open: the real time to move a core, and the real 6G cost per block |
+
+If 6G blocks need more than about 1.5 times the work of 5G blocks, 11 cores are no longer enough at 80% load ([section 11.3](#113-slot-by-slot-simulator)). The flow then returns to step 5 for a larger pool.
 
 ## 7. Partition options
 
@@ -2585,22 +2666,30 @@ Until then, the 6G hardware described here is a target design rather than a stan
 
 | Term | Meaning |
 | :--- | :--- |
+| **AMF** | Access and Mobility Management Function, in the 5G core |
+| **AMX** | Advanced Matrix Extensions, matrix instructions of Intel CPUs |
+| **BBU** | Baseband Unit |
 | **BLER** | Block error rate |
 | **CCE** | Control channel element, the unit of control messages |
 | **CM** | Common memory, shared by the DSP cores |
 | **CORESET** | Control resource set, the region that carries control messages |
+| **CPRI** | Common Public Radio Interface, link between radio and baseband |
 | **CSI** | Channel state information |
+| **CU** | Central Unit, runs the upper protocol layers |
 | **CXL** | Compute Express Link, a coherent link between processors and memory |
 | **DFE** | Digital front end in the radio unit |
 | **DPU** | Data processing unit, a network card with its own processors |
 | **DSP** | Digital signal processor |
 | **DSS** | Dynamic spectrum sharing between LTE and 5G |
 | **DU** | Distributed unit, the baseband part of the RAN |
+| **eCPRI** | Enhanced CPRI, the packet-based version |
 | **EM** | External memory |
 | **EMCA** | Ericsson many-core architecture |
 | **FDD, TDD** | Frequency and time division duplex |
 | **FEC** | Forward error correction |
 | **FR1, FR2, FR3** | Frequency ranges: below 7.125 GHz, millimeter wave, and 7 to 24 GHz (FR3 is an informal name) |
+| **gNB** | 5G base station |
+| **GNSS** | Global Navigation Satellite System, used as a time source |
 | **HARQ** | Hybrid automatic repeat request: failed blocks are sent again and combined |
 | **HBM** | High-bandwidth memory |
 | **IQ** | In-phase and quadrature samples of the radio signal |
@@ -2615,6 +2704,7 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | **PDCCH** | Physical downlink control channel |
 | **PTP** | Precision Time Protocol (IEEE 1588) |
 | **PUE** | Power usage effectiveness: total facility power divided by IT power |
+| **QAT** | QuickAssist Technology, Intel's encryption accelerator |
 | **RAN** | Radio access network |
 | **RAT** | Radio access technology, such as LTE, 5G or 6G |
 | **RB** | Resource block, 12 subcarriers. Called "block" in this document |
@@ -2623,10 +2713,15 @@ Until then, the 6G hardware described here is a target design rather than a stan
 | **RRM** | Radio resource management |
 | **RU** | Radio unit |
 | **SCS** | Subcarrier spacing |
+| **SDAP** | Service Data Adaptation Protocol |
+| **SMF** | Session Management Function, in the 5G core |
+| **SoC** | System-on-chip |
 | **SSB** | Synchronization signal block |
+| **SyncE** | Synchronous Ethernet |
 | **TCO** | Total cost of ownership |
 | **TTI** | Transmission time interval |
 | **UPF** | User plane function of the core network |
+| **vRAN** | Virtualized RAN, RAN software on standard servers |
 | **XR** | Extended reality |
 
 ## Documents in this repository
@@ -2644,6 +2739,9 @@ tools/            script that builds the PDF
 | :--- | :--- |
 | [README.md](./README.md) | This document |
 | [docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf](./docs/5G_vs_6G_Hardware_Partitioning_Deployment.pdf) | The same content as one PDF, with table of contents, bookmarks and page numbers |
+| [docs/images/gnb-hardware.svg](./docs/images/gnb-hardware.svg) | Diagram of the complete base station hardware |
+| [docs/images/vendor-platforms.svg](./docs/images/vendor-platforms.svg) | Diagram of five vendor platforms |
+| [docs/images/design-flow.svg](./docs/images/design-flow.svg) | Diagram of the design flow |
 | [docs/images/mrss-arbitrator-design.svg](./docs/images/mrss-arbitrator-design.svg) | Diagram of the arbitrator design |
 | [docs/images/rrm-sharing-5g-6g.svg](./docs/images/rrm-sharing-5g-6g.svg) | Diagram of RRM sharing between the schedulers |
 | [sim/mrss_sim.py](./sim/mrss_sim.py) | Slot-by-slot simulator |
@@ -2687,6 +2785,15 @@ The PDF replaces three earlier documents: specification v3, specification v4 and
 18. J. P. Tomás, [Samsung, KT validate 7 GHz 6G in field trial](https://rcrwireless.com/20260223/carriers/samsung-kt-6g), RCR Wireless, 2026.
 19. 3GPP, [TR 38.901: Study on channel model for frequencies from 0.5 to 100 GHz](https://www.3gpp.org/ftp/specs/PDF/2026-09/Rel-19/38_series/38901-j50.pdf).
 20. 3GPP, [TS 38.101-1: User Equipment radio transmission and reception, Range 1](https://www.etsi.org/deliver/etsi_ts/138100_138199/13810101/16.21.00_60/ts_13810101v162100p.pdf).
+21. Ericsson, [RAN Compute](https://ericsson.com/en/portfolio/networks/ericsson-radio-system/ran-compute).
+22. Ericsson, [Next-generation Ericsson RAN Compute breaks ground in network processing power](https://www.ericsson.com/en/press-releases/2023/11/next-generation-ericsson-ran-compute-breaks-ground-in-network-processing-power), 2023.
+23. Nokia, [Next-generation AirScale 5G portfolio powered by ReefShark technology](https://nokia.com/about-us/news/releases/2021/06/24/nokia-launches-next-generation-airscale-5g-portfolio-powered-by-reefshark-technology), 2021.
+24. Nokia, [Ultra-performance AirScale baseband](https://www.nokia.com/about-us/news/releases/2023/06/21/nokia-launches-ultra-performance-airscale-baseband-and-brings-the-power-of-artificial-intelligence-to-mobile-networks/), 2023.
+25. IEEE ComSoc Technology Blog, [Analysis: Nokia's new AI-RAN platform and standalone AI-RAN node with NVIDIA GPUs](https://techblog.comsoc.org/2026/07/15/analysis-nokias-new-ai-ran-platform-and-standalone-ai-ran-node-with-nvidia-gpus/), 2026.
+26. Huawei, [DBS5900 Distributed Base Stations](https://support.huawei.com/en/products/wireless/base-station/dbs5900).
+27. NVIDIA, [Aerial CUDA-Accelerated RAN: overview](https://docs.nvidia.com/aerial/cuda-accelerated-ran/latest/overview.html).
+28. Intel, [Xeon 6 SoC: platform and performance advantages to accelerate vRAN deployments](https://cdrdv2-public.intel.com/846187/Intel-Xeon-6-SoC-P-cores-vRAN-Brief.pdf).
+29. Samsung, [Virtualized RAN milestone for AI-native, 6G-ready networks](https://www.samsung.com/global/business/networks/insights/press-release/0203-samsung-achieves-another-industry-first-virtualized-ran-milestone-accelerating-ai-native-6g-ready-networks), 2026.
 
 ## License
 
