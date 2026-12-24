@@ -56,7 +56,6 @@ python3 -m unittest discover -s tests        # check that everything works
 
 ## Contents
 
-- [Conclusion](#conclusion)
 - [Purpose, objectives and vision](#purpose-objectives-and-vision)
 - [1. Research scope](#1-research-scope)
 - [2. Spectrum sharing between RATs](#2-spectrum-sharing-between-rats)
@@ -78,54 +77,7 @@ python3 -m unittest discover -s tests        # check that everything works
 - [Documents in this repository](#documents-in-this-repository)
 - [References](#references)
 - [License](#license)
-
-## Conclusion
-
-**The question:** how should the hardware of a real site be divided when 5G and 6G both run on it?
-
-**The answer:** share the hardware of the carrier that both systems use, and divide it again in every slot. Give the new 6G band its own radio and, at first, its own cores. Keep a guaranteed share for each system, and move from a fixed to a dynamic split only after tests on the target hardware.
-
-| Part of the site | Recommended split | Main reason |
-| :--- | :--- | :--- |
-| **Mid-band radio** | Shared by 5G and 6G | Both use the same 100 MHz carrier, so no second radio is needed |
-| **DSP cores for the shared carrier** | One pool of 11 cores per sector, divided in every slot | Separate hardware needs 10 + 10 cores for the same work |
-| **Common memory** | One memory, with separate banks for 5G and 6G | Neither system can overwrite the data of the other. Waiting times on the common bus are still open |
-| **FFT and decoding** | Fixed hardware | The FFT alone needs about 19 times the compute rate of the receiver stage |
-| **Channel estimation and equalization** | Software on DSP cores | 6G methods are not final and can still change |
-| **New 6G band** | Own radio and 37 cores per sector | A common pool saves about 5 of 48 cores, but only if a core changes its program in about 2 µs |
-| **Decision in every slot** | One arbitrator for blocks, cores and memory | A decision takes at most about 2.5 µs in C++, and 30 µs are available |
-| **6G carrier of 200 MHz** | 5G shares 100 MHz of it, and one pool of 20 cores per sector serves both | A 5G carrier below 7 GHz ends at 100 MHz. The wider carrier needs more cores, or its capacity stays unused |
-| **Carrier Aggregation for 6G** | Turn it on when the mid-band is full | 5G goes from overload to about 5 ms without extra cores, if the new band has room |
-| **Neighbor cells** | Each cell chooses its own split first | A common split helps only with similar traffic and good receivers |
-
-**What it means for a rollout**
-
-1. **The first 6G users need little hardware:** 33 cores per site instead of 60 with separate hardware.
-2. **Later, the new band decides the size of the site:** 144 cores instead of 171. Sharing then saves 16%.
-3. **The shared carrier needs no new hardware** while its 6G part grows from 10% to 90%. Only the split moves.
-
-**When this answer does not hold**
-
-- The 5G baseband cannot run 6G, or the two systems come from different vendors. Then use separate hardware ([section 7.5](#75-from-partition-to-real-deployment)).
-- Moving a core between 5G and 6G takes too long. In the hardest TDD case on one carrier, the limit is about 10 µs.
-- 6G needs much more computing per block than assumed. This is the largest unknown.
-
-**How complete is this work?**
-
-| Topic | State | What is missing |
-| :--- | :--- | :--- |
-| Split of blocks, cores and memory, with TDD, uplink, beams, neighbor cells and control regions | **Simulated**, every table can be repeated | Measured values from real hardware |
-| Arbitrator | **Designed, simulated and timed in C++** | Test on a real-time baseband |
-| Carrier Aggregation of the two 6G carriers | **Calculated and simulated** in downlink | Uplink, and the final 6G rules |
-| 6G carrier of 200 MHz that 5G shares in part | **Simulated** | The final 6G rules, and radio units for this width |
-| Sensing and edge AI on the radio's cores | **Calculated and simulated** | Memory and bus delays, and measurements on an accelerator |
-| Hardware or software for each function | **Calculated** | Simulation inside a slot |
-| Rollout steps and vendor comparison | **Described** from public information | Trial on a real site |
-| Power and cost ([Reference A](#reference-a-specification)) | **Taken from a separate specification** | Link to the simulators, and measurements |
-
-The main question is therefore answered by a model, not proven on a real network. Some parts can still be improved here, such as the delays of memory and buses inside a slot ([section 13.2](#132-roadmap)). Proof needs a finished 6G standard and measurements on real hardware.
-
-**Do not mix the two kinds of numbers.** Core, memory and latency results come from the calculations and simulators here. Power and cost come from the specification in Reference A and include sales of AI capacity. Without these sales, its 6G site costs about 7.5% more over five years than a site with 5G only.
+- [Conclusion](#conclusion)
 
 ## Purpose, objectives and vision
 
@@ -3513,3 +3465,51 @@ The PDF replaces three earlier documents: specification v3, specification v4 and
 ## License
 
 See [LICENSE](./LICENSE).
+
+## Conclusion
+
+**The question:** how should the hardware of a real site be divided when 5G and 6G both run on it?
+
+**The answer:** share the hardware of the carrier that both systems use, and divide it again in every slot. Give the new 6G band its own radio and, at first, its own cores. Keep a guaranteed share for each system, and move from a fixed to a dynamic split only after tests on the target hardware.
+
+| Part of the site | Recommended split | Main reason |
+| :--- | :--- | :--- |
+| **Mid-band radio** | Shared by 5G and 6G | Both use the same 100 MHz carrier, so no second radio is needed |
+| **DSP cores for the shared carrier** | One pool of 11 cores per sector, divided in every slot | Separate hardware needs 10 + 10 cores for the same work |
+| **Common memory** | One memory, with separate banks for 5G and 6G | Neither system can overwrite the data of the other. Waiting times on the common bus are still open |
+| **FFT and decoding** | Fixed hardware | The FFT alone needs about 19 times the compute rate of the receiver stage |
+| **Channel estimation and equalization** | Software on DSP cores | 6G methods are not final and can still change |
+| **New 6G band** | Own radio and 37 cores per sector | A common pool saves about 5 of 48 cores, but only if a core changes its program in about 2 µs |
+| **Decision in every slot** | One arbitrator for blocks, cores and memory | A decision takes at most about 2.5 µs in C++, and 30 µs are available |
+| **6G carrier of 200 MHz** | 5G shares 100 MHz of it, and one pool of 20 cores per sector serves both | A 5G carrier below 7 GHz ends at 100 MHz. The wider carrier needs more cores, or its capacity stays unused |
+| **Carrier Aggregation for 6G** | Turn it on when the mid-band is full | 5G goes from overload to about 5 ms without extra cores, if the new band has room |
+| **Neighbor cells** | Each cell chooses its own split first | A common split helps only with similar traffic and good receivers |
+
+**What it means for a rollout**
+
+1. **The first 6G users need little hardware:** 33 cores per site instead of 60 with separate hardware.
+2. **Later, the new band decides the size of the site:** 144 cores instead of 171. Sharing then saves 16%.
+3. **The shared carrier needs no new hardware** while its 6G part grows from 10% to 90%. Only the split moves.
+
+**When this answer does not hold**
+
+- The 5G baseband cannot run 6G, or the two systems come from different vendors. Then use separate hardware ([section 7.5](#75-from-partition-to-real-deployment)).
+- Moving a core between 5G and 6G takes too long. In the hardest TDD case on one carrier, the limit is about 10 µs.
+- 6G needs much more computing per block than assumed. This is the largest unknown.
+
+**How complete is this work?**
+
+| Topic | State | What is missing |
+| :--- | :--- | :--- |
+| Split of blocks, cores and memory, with TDD, uplink, beams, neighbor cells and control regions | **Simulated**, every table can be repeated | Measured values from real hardware |
+| Arbitrator | **Designed, simulated and timed in C++** | Test on a real-time baseband |
+| Carrier Aggregation of the two 6G carriers | **Calculated and simulated** in downlink | Uplink, and the final 6G rules |
+| 6G carrier of 200 MHz that 5G shares in part | **Simulated** | The final 6G rules, and radio units for this width |
+| Sensing and edge AI on the radio's cores | **Calculated and simulated** | Memory and bus delays, and measurements on an accelerator |
+| Hardware or software for each function | **Calculated** | Simulation inside a slot |
+| Rollout steps and vendor comparison | **Described** from public information | Trial on a real site |
+| Power and cost ([Reference A](#reference-a-specification)) | **Taken from a separate specification** | Link to the simulators, and measurements |
+
+The main question is therefore answered by a model, not proven on a real network. Some parts can still be improved here, such as the delays of memory and buses inside a slot ([section 13.2](#132-roadmap)). Proof needs a finished 6G standard and measurements on real hardware.
+
+**Do not mix the two kinds of numbers.** Core, memory and latency results come from the calculations and simulators here. Power and cost come from the specification in Reference A and include sales of AI capacity. Without these sales, its 6G site costs about 7.5% more over five years than a site with 5G only.

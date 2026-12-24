@@ -82,6 +82,8 @@ pre code {{ font-size: 100% }}
 blockquote {{ margin: 8px 0; padding: 4px 12px; border-left: 4px solid #f59e0b;
              background: #fffbeb }}
 img {{ width: 100% }}
+/* Badges come from the web. They stay in a row and must not fill the page like a diagram */
+img[src^="http"] {{ width: auto; height: 6mm; margin: 0 1.2mm 1.6mm 0; vertical-align: middle }}
 .mermaid {{ text-align: center; margin: 10px 0; break-inside: avoid }}
 .mermaid svg {{ max-height: 135mm; max-width: 100% !important }}
 .cover {{ height: 240mm; display: flex; flex-direction: column; justify-content: center }}
@@ -148,8 +150,6 @@ def to_html(text):
     start = text.index("## Contents")
     end = text.index("\n## ", start) + 1
     text = "## About this document\n" + text[:start] + text[end:]
-    # Badges are pictures from the internet that only make sense on GitHub
-    text = re.sub(r"<!-- badges.*?<!-- /badges -->\n", "", text, flags=re.S)
     # Collapsed parts are shown in full
     text = re.sub(r"</?details>\n", "", text)
     text = re.sub(r"<summary>(.*?)</summary>", r"**\1**", text)
